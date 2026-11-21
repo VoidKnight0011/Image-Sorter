@@ -1,23 +1,7 @@
+# Ignore
+/1_Source/*
+/2_Destination/*
 
-# Dependencies
-**/node_modules/
-
-# Environment variables and secrets
-**/.env
-**/.env.*
-!**/.env.example
-
-# Build output
-**/dist/
-**/build/
-**/.next/
-
-# Ignore contents of source asset folders
-/1_Source/raw/**
-/1_Source/sandbox/**
-/1_Source/staged/**
-
-# Allow placeholders to preserve directories
-!/1_Source/raw/**/.gitkeep
-!/1_Source/sandbox/**/.gitkeep
-!/1_Source/staged/**/.gitkeep
+# Keep
+!/1_Source/.gitkeep
+!/2_Destination/.gitkeep
