@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server'
 import {
-  countIndexedImages,
+  getFolderOverview,
   discoverAndIndexImages,
   findDuplicatePair,
   getImageIndexStatus,
-  getIndexedImages,
+  listFailedIndexedImages,
+  getAvailableIndexedImages,
   getSourceFolderName,
-  listFolders,
   readDuplicateHistory,
   validateImageFolders,
 } from '@/lib/local-image-sorter'
@@ -19,13 +19,12 @@ export async function GET() {
     await validateImageFolders()
     discoverAndIndexImages()
 
-    const [sandbox, staged, counts, folders, historyKeys] = await Promise.all([
-      Promise.resolve(getIndexedImages('sandbox', 1)),
-      Promise.resolve(getIndexedImages('staged', 5)),
-      Promise.resolve(countIndexedImages()),
-      listFolders('destination'),
+    const [sandbox, folderOverview, historyKeys] = await Promise.all([
+      getAvailableIndexedImages('sandbox', 1),
+      getFolderOverview(),
       readDuplicateHistory(),
     ])
+    const { staged, counts, folders } = folderOverview
     const index = getImageIndexStatus()
     const nextDuplicate = sandbox[0]
     const duplicatePair = index.status === 'ready' && nextDuplicate
@@ -39,6 +38,7 @@ export async function GET() {
       counts,
       folders,
       historyKeys,
+      unreadableImages: listFailedIndexedImages(),
       duplicatePairs: duplicatePair ? [duplicatePair] : [],
       index,
       sourceFolder: getSourceFolderName(),

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { deleteImage, ensureFolderWithin, markDuplicateHistory, moveImages, type ImageScope } from '@/lib/local-image-sorter'
+import { deleteEmptyFolderWithin, deleteImage, ensureFolderWithin, markDuplicateHistory, moveImages, restoreAllStagedImages, type ImageScope } from '@/lib/local-image-sorter'
 
 export const runtime = 'nodejs'
 
@@ -16,6 +16,11 @@ export async function POST(request: NextRequest) {
       const relative = parent ? `${parent}/${name}` : name
       await ensureFolderWithin('destination', relative)
       return NextResponse.json({ ok: true, folder: relative })
+    }
+    if (body.action === 'delete-folder') {
+      if (typeof body.folder !== 'string') return NextResponse.json({ error: 'Choose a destination folder' }, { status: 400 })
+      await deleteEmptyFolderWithin('destination', body.folder)
+      return NextResponse.json({ ok: true })
     }
     if (body.action === 'delete') {
       if (!body.scope || !validScopes.has(body.scope) || !isSafeId(body.id)) return NextResponse.json({ error: 'Invalid delete request' }, { status: 400 })
@@ -36,6 +41,10 @@ export async function POST(request: NextRequest) {
       if (stagedOriginalId) await markDuplicateHistory('staged', stagedOriginalId)
       else if (body.historyScope && body.historyId) await markDuplicateHistory(body.historyScope, body.historyId)
       return NextResponse.json({ ok: true, originalStaged: Boolean(stagedOriginalId) })
+    }
+    if (body.action === 'restore-all') {
+      const moved = await restoreAllStagedImages()
+      return NextResponse.json({ ok: true, moved: moved.length })
     }
     if (body.action === 'stage' || body.action === 'move') {
       const ids = Array.isArray(body.ids) ? [...new Set(body.ids)] : []

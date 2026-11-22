@@ -159,4 +159,8 @@
   body {
     @apply bg-background text-foreground;
   }
+  :where(button, a, input, textarea, select, [tabindex]):focus-visible {
+    outline: 2px solid #f1ce68;
+    outline-offset: 2px;
+  }
 }

@@ -20,11 +20,13 @@ export type IndexedImage = {
 
 export type DiscoveredImage = Omit<IndexedImage, 'sha256' | 'differenceHash' | 'fingerprintError'>
 export type IndexStatus = {
-  status: 'scanning' | 'ready' | 'error'
+  status: 'scanning' | 'paused' | 'ready' | 'error'
   processed: number
   total: number
   failed: number
   percent: number
+  scopeCounts: { sandbox: number; staged: number; destination: number }
+  pauseRequested?: boolean
   error?: string
 }
 
@@ -33,17 +35,17 @@ export type IndexedDuplicate = { image: IndexedImage; distance: number }
 const HASH_VERSION = 1
 const MATCH_THRESHOLD = 8
 const CHUNK_COLUMNS = Array.from({ length: 9 }, (_, index) => `chunk_${index}`)
-const SCAN_INTERVAL_MS = 60_000
+const SCAN_INTERVAL_MS = 15_000
 const HASH_BATCH_SIZE = 24
 const HASH_CONCURRENCY = 4
 
 type FingerprintedImage = { sha256: string; differenceHash: string; chunks: string[] }
-type IndexRuntime = { database?: DatabaseSync; scanPromise?: Promise<void>; lastScanAt: number }
+type IndexRuntime = { database?: DatabaseSync; scanPromise?: Promise<void>; lastScanAt: number; pauseRequested: boolean }
 type GlobalWithImageIndex = typeof globalThis & { __imageSorterIndexRuntime?: IndexRuntime }
 
 function getRuntime() {
   const root = globalThis as GlobalWithImageIndex
-  if (!root.__imageSorterIndexRuntime) root.__imageSorterIndexRuntime = { lastScanAt: 0 }
+  if (!root.__imageSorterIndexRuntime) root.__imageSorterIndexRuntime = { lastScanAt: 0, pauseRequested: false }
   return root.__imageSorterIndexRuntime
 }
 
@@ -131,28 +133,59 @@ function saveStatus(status: IndexStatus) {
 }
 
 function getIndexCounts() {
-  const row = getDatabase().prepare(`
+  const database = getDatabase()
+  const totals = database.prepare(`
     SELECT COUNT(*) AS total,
       SUM(CASE WHEN hash_version = ? THEN 1 ELSE 0 END) AS processed,
       SUM(CASE WHEN fingerprint_error = 1 THEN 1 ELSE 0 END) AS failed
     FROM image_fingerprints
   `).get(HASH_VERSION) as { total: number; processed: number | null; failed: number | null }
-  return { total: row.total, processed: row.processed ?? 0, failed: row.failed ?? 0 }
+  const scopes = database.prepare('SELECT scope, COUNT(*) AS count FROM image_fingerprints GROUP BY scope').all() as { scope: IndexedImage['scope']; count: number }[]
+  const scopeCounts = {
+    sandbox: scopes.find((row) => row.scope === 'sandbox')?.count ?? 0,
+    staged: scopes.find((row) => row.scope === 'staged')?.count ?? 0,
+    destination: scopes.find((row) => row.scope === 'destination')?.count ?? 0,
+  }
+  return { total: totals.total, processed: totals.processed ?? 0, failed: totals.failed ?? 0, scopeCounts }
 }
 
-function makeStatus(status: IndexStatus['status'], total: number, processed: number, failed: number, error?: string): IndexStatus {
+function makeStatus(status: IndexStatus['status'], total: number, processed: number, failed: number, error?: string, scopeCounts = getIndexCounts().scopeCounts): IndexStatus {
   return {
     status,
     total,
     processed,
     failed,
+    scopeCounts,
     percent: total ? Math.round((processed / total) * 100) : status === 'ready' ? 100 : 0,
+    ...(status === 'scanning' && getRuntime().pauseRequested ? { pauseRequested: true } : {}),
     ...(error ? { error } : {}),
   }
 }
 
 export function getImageIndexStatus() {
   return readStatus() ?? makeStatus('scanning', 0, 0, 0)
+}
+
+export function clearImageIndexForRebuild() {
+  const runtime = getRuntime()
+  if (runtime.scanPromise) return false
+  const database = getDatabase()
+  runTransaction(database, () => {
+    database.exec('DELETE FROM image_fingerprints; DELETE FROM image_index_meta;')
+  })
+  runtime.lastScanAt = 0
+  runtime.pauseRequested = false
+  saveStatus(makeStatus('scanning', 0, 0, 0))
+  return true
+}
+
+export function requestImageIndexPause() {
+  const runtime = getRuntime()
+  const status = readStatus()
+  if (!runtime.scanPromise || status?.status !== 'scanning') return false
+  runtime.pauseRequested = true
+  saveStatus({ ...status, pauseRequested: true })
+  return true
 }
 
 function chunksFromHash(hash: string) {
@@ -197,6 +230,15 @@ export function listIndexedImages(scope: IndexedImage['scope'], limit: number) {
     LIMIT ?
   `).all(scope, limit) as Record<string, unknown>[]
   return rows.map(mapIndexedRow)
+}
+
+export function listFailedIndexedImages() {
+  const rows = getDatabase().prepare(`
+    SELECT path, scope, id, name FROM image_fingerprints
+    WHERE fingerprint_error = 1
+    ORDER BY scope, name COLLATE NOCASE ASC
+  `).all() as { path: string; scope: IndexedImage['scope']; id: string; name: string }[]
+  return rows
 }
 
 export function countIndexedImages() {
@@ -353,23 +395,34 @@ async function runWithConcurrency<T, R>(items: T[], concurrency: number, task: (
   return results
 }
 
-export function startImageIndexScan(discover: () => Promise<DiscoveredImage[]>) {
+export function startImageIndexScan(discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>, force = false) {
   const runtime = getRuntime()
   if (runtime.scanPromise) return
   const previous = readStatus()
-  if (previous && previous.status !== 'scanning' && Date.now() - runtime.lastScanAt < SCAN_INTERVAL_MS) return
+  if (!force && previous?.status === 'paused') return
+  if (!force && previous && previous.status !== 'scanning' && Date.now() - runtime.lastScanAt < SCAN_INTERVAL_MS) return
 
+  runtime.pauseRequested = false
   runtime.lastScanAt = Date.now()
-  const counts = getIndexCounts()
-  saveStatus(makeStatus('scanning', counts.total, counts.processed, counts.failed))
+  saveStatus(makeStatus('scanning', 0, 0, 0, undefined, { sandbox: 0, staged: 0, destination: 0 }))
   runtime.scanPromise = (async () => {
     try {
-      const files = await discover()
+      const files = await discover(() => runtime.pauseRequested)
       upsertDiscoveredImages(files)
+      const discoveredCounts = {
+        sandbox: files.filter((image) => image.scope === 'sandbox').length,
+        staged: files.filter((image) => image.scope === 'staged').length,
+        destination: files.filter((image) => image.scope === 'destination').length,
+      }
       let progress = getIndexCounts()
-      saveStatus(makeStatus('scanning', files.length, progress.processed, progress.failed))
+      saveStatus(makeStatus('scanning', files.length, progress.processed, progress.failed, undefined, discoveredCounts))
 
       while (true) {
+        if (runtime.pauseRequested) {
+          progress = getIndexCounts()
+          saveStatus(makeStatus('paused', files.length, progress.processed, progress.failed, undefined, discoveredCounts))
+          return
+        }
         const pending = getPendingImages(HASH_BATCH_SIZE)
         if (!pending.length) break
         const results = await runWithConcurrency(pending, HASH_CONCURRENCY, async (image) => {
@@ -381,11 +434,13 @@ export function startImageIndexScan(discover: () => Promise<DiscoveredImage[]>) 
         })
         const updates = storeFingerprints(results)
         progress = {
+          ...progress,
           total: files.length,
           processed: progress.processed + updates.completed,
           failed: progress.failed + updates.failed,
+          scopeCounts: discoveredCounts,
         }
-        saveStatus(makeStatus('scanning', files.length, progress.processed, progress.failed))
+        saveStatus(makeStatus('scanning', files.length, progress.processed, progress.failed, undefined, discoveredCounts))
       }
 
       progress = getIndexCounts()
@@ -396,6 +451,7 @@ export function startImageIndexScan(discover: () => Promise<DiscoveredImage[]>) 
       saveStatus(makeStatus('error', counts.total, counts.processed, counts.failed, message))
     }
   })().finally(() => {
+    runtime.pauseRequested = false
     runtime.lastScanAt = Date.now()
     runtime.scanPromise = undefined
   })

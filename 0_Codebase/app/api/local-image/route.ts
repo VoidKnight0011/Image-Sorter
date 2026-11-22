@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { resolveImage, type ImageScope } from '@/lib/local-image-sorter'
+import { markIndexedImageMissing, resolveImage, type ImageScope } from '@/lib/local-image-sorter'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -16,7 +16,11 @@ export async function GET(request: NextRequest) {
     return new NextResponse(new Uint8Array(fileBuffer), {
       headers: { 'Content-Type': contentType(file.path), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
     })
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if ((code === 'ENOENT' || code === 'ENOTDIR') && scope && id) {
+      await markIndexedImageMissing(scope, id).catch(() => undefined)
+    }
     return NextResponse.json({ error: 'Image not found' }, { status: 404 })
   }
 }
