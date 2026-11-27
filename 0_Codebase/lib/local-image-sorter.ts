@@ -1,13 +1,19 @@
 import 'server-only'
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
+  findNextIndexedDuplicate,
+  hasCompletedSourceIndexScan,
   countIndexedImages,
-  findIndexedDuplicate,
+  prepareImageIndexScan,
+  getImageIndexStatus as readImageIndexStatus,
   listIndexedImages,
   listFailedIndexedImages,
   removeIndexedImagePath,
+  restoreStagedImagesToSource,
   requestImageIndexPause,
+  requestImageIndexStop,
   startImageIndexScan,
   updateIndexedImagePath,
   type DiscoveredImage,
@@ -17,17 +23,21 @@ export const IMAGE_EXTENSIONS = new Set(['.avif', '.bmp', '.gif', '.jpeg', '.jpg
 export type ImageScope = 'sandbox' | 'staged' | 'destination'
 export type LocalImage = { id: string; name: string; scope: ImageScope; url: string; size: number; modifiedAt: string; historyKey: string }
 
-const sourceFolderName = (process.env.IMAGE_SORTER_SOURCE_FOLDER || 'sandbox').trim()
-if (!/^[A-Za-z0-9_-]+$/.test(sourceFolderName)) throw new Error('IMAGE_SORTER_SOURCE_FOLDER must be a single folder name')
+const sourceFolderName = '1_Source'
+const destinationFolderName = '2_Destination'
 
 const scopePaths: Record<ImageScope, string[]> = {
-  sandbox: ['1_Source', sourceFolderName],
-  staged: ['1_Source', 'staged'],
-  destination: ['2_Destination'],
+  sandbox: [sourceFolderName],
+  staged: [sourceFolderName],
+  destination: [destinationFolderName],
 }
 
 export function getSourceFolderName() {
   return sourceFolderName
+}
+
+export function getDestinationFolderName() {
+  return destinationFolderName
 }
 
 export function projectRoot() {
@@ -36,6 +46,22 @@ export function projectRoot() {
 
 export function scopeRoot(scope: ImageScope) {
   return path.resolve(projectRoot(), ...scopePaths[scope])
+}
+
+export async function resolveFolderWithin(scope: ImageScope, relativeFolder: string) {
+  if (typeof relativeFolder !== 'string' || !relativeFolder || relativeFolder.includes('\0')) throw new Error('Choose a folder to scan')
+  const root = await fs.realpath(scopeRoot(scope))
+  if (relativeFolder === '.') return { root, path: root }
+  if (path.isAbsolute(relativeFolder) || relativeFolder.includes('\\')) throw new Error('Choose a folder inside the selected image folder')
+  const segments = relativeFolder.split('/')
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) throw new Error('Choose a valid folder')
+  const candidate = path.resolve(root, ...segments)
+  if (!isInside(root, candidate)) throw new Error('Choose a folder inside the selected image folder')
+  const actual = await fs.realpath(candidate)
+  if (!isInside(root, actual)) throw new Error('Folder symlinks are not allowed')
+  const info = await fs.stat(actual)
+  if (!info.isDirectory()) throw new Error('Choose an existing folder')
+  return { root, path: actual }
 }
 
 export function isImageFile(name: string) {
@@ -125,8 +151,30 @@ function toLocalImage(image: { id: string; name: string; scope: ImageScope; size
   }
 }
 
-export function getIndexedImages(scope: ImageScope, limit: number) {
+export function getIndexedImages(scope: ImageScope, limit?: number) {
   return listIndexedImages(scope, limit).map(toLocalImage)
+}
+
+async function walkFolders(root: string) {
+  const folders: string[] = []
+  const pending = [root]
+  while (pending.length) {
+    const current = pending.pop()!
+    let entries
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true })
+    } catch (error) {
+      if (isMissingPath(error)) continue
+      throw error
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.isSymbolicLink() || !entry.isDirectory()) continue
+      const fullPath = path.join(current, entry.name)
+      folders.push(fullPath)
+      pending.push(fullPath)
+    }
+  }
+  return folders
 }
 
 function isMissingPath(error: unknown) {
@@ -141,60 +189,54 @@ export async function markIndexedImageMissing(scope: ImageScope, id: string) {
     const candidate = path.resolve(root, id)
     if (!isInside(root, candidate) || !isImageFile(candidate)) return
     removeIndexedImagePath(candidate)
-    discoverAndIndexImages()
+    const status = readImageIndexStatus()
+    if (status.indexedScope === 'destination' && status.indexedFolder) discoverAndIndexSelectedDestinationFolder(status.indexedFolder, true)
+    else if (status.indexedScope === 'source' && status.indexedFolder && status.indexedFolder !== '.') discoverAndIndexSelectedSourceFolder(status.indexedFolder, true)
+    else discoverAndIndexSourceImages()
   } catch (error) {
     if (!isMissingPath(error)) throw error
   }
 }
 
-export async function getAvailableIndexedImages(scope: ImageScope, limit: number) {
-  const candidates = getIndexedImages(scope, Math.max(100, limit * 5))
-  const available: LocalImage[] = []
-  const missing: LocalImage[] = []
-  for (let start = 0; start < candidates.length && available.length < limit; start += 64) {
-    const batch = candidates.slice(start, start + 64)
-    const checked = await Promise.all(batch.map(async (image) => {
+export async function getAvailableIndexedImages(scope: ImageScope, limit?: number) {
+  return getIndexedImages(scope, limit)
+}
+
+export { clearImageIndexForRebuild, countIndexedImages, getImageIndexStatus, listFailedIndexedImages, prepareImageIndexScan, requestImageIndexPause, requestImageIndexStop, startImageIndexScan } from './image-index'
+
+export async function findNextDuplicatePair(indexedFolder = '.'): Promise<DuplicatePair | undefined> {
+  const reviewedIds = (await readDuplicateHistory())
+    .filter((key) => key.startsWith('destination:'))
+    .map((key) => key.slice('destination:'.length))
+  while (true) {
+    const indexed = findNextIndexedDuplicate(indexedFolder, reviewedIds)
+    if (!indexed) return undefined
+
+    let missingImage = false
+    for (const image of [indexed.current, indexed.match]) {
       try {
-        await resolveImage(scope, image.id)
-        return image
+        await resolveImage('destination', image.id)
       } catch (error) {
         if (!isMissingPath(error)) throw error
-        missing.push(image)
-        return undefined
+        await markIndexedImageMissing('destination', image.id)
+        missingImage = true
+        break
       }
-    }))
-    available.push(...checked.filter((image): image is LocalImage => Boolean(image)))
+    }
+    if (missingImage) continue
+
+    return {
+      current: toLocalImage(indexed.current),
+      match: toLocalImage(indexed.match),
+      distance: indexed.distance,
+    }
   }
-  if (missing.length) await Promise.all(missing.map((image) => markIndexedImageMissing(scope, image.id)))
-  return available.slice(0, limit)
 }
 
-export { clearImageIndexForRebuild, countIndexedImages, getImageIndexStatus, listFailedIndexedImages, requestImageIndexPause, startImageIndexScan } from './image-index'
-
-export async function findDuplicatePair(current: LocalImage): Promise<DuplicatePair | undefined> {
-  try {
-    await resolveImage(current.scope, current.id)
-  } catch (error) {
-    if (!isMissingPath(error)) throw error
-    await markIndexedImageMissing(current.scope, current.id)
-    return undefined
-  }
-  const root = await fs.realpath(scopeRoot(current.scope))
-  const indexed = findIndexedDuplicate(path.resolve(root, current.id))
-  if (!indexed) return undefined
-  try {
-    await resolveImage(indexed.image.scope, indexed.image.id)
-  } catch (error) {
-    if (!isMissingPath(error)) throw error
-    await markIndexedImageMissing(indexed.image.scope, indexed.image.id)
-    return undefined
-  }
-  return { current, match: toLocalImage(indexed.image), distance: indexed.distance }
-}
-
-async function listDiscoveredImages(scope: ImageScope, shouldPause: () => boolean): Promise<DiscoveredImage[]> {
+async function listDiscoveredImages(scope: ImageScope, shouldPause: () => boolean, indexedFolder = '.'): Promise<DiscoveredImage[]> {
   const root = await fs.realpath(scopeRoot(scope))
-  const paths = await walkImages(root, shouldPause)
+  const scanRoot = (await resolveFolderWithin(scope, indexedFolder)).path
+  const paths = await walkImages(scanRoot, shouldPause)
   const discovered: DiscoveredImage[] = []
   for (let start = 0; start < paths.length && !shouldPause(); start += 64) {
     const batch = paths.slice(start, start + 64)
@@ -221,49 +263,52 @@ async function listDiscoveredImages(scope: ImageScope, shouldPause: () => boolea
 }
 
 async function discoverRawImages(shouldPause: () => boolean) {
-  return listDiscoveredImages('sandbox', shouldPause)
+  return listDiscoveredImages('sandbox', shouldPause, '.')
 }
 
-export function discoverAndIndexImages(force = false) {
-  startImageIndexScan(discoverRawImages, force)
+export function discoverAndIndexSourceImages(force = false) {
+  startImageIndexScan(discoverRawImages, '.', force, 'source', scopeRoot('sandbox'))
+}
+
+export function discoverAndIndexSelectedSourceFolder(indexedFolder: string, force = false) {
+  startImageIndexScan((shouldPause) => listDiscoveredImages('sandbox', shouldPause, indexedFolder), indexedFolder, force, 'source')
+}
+
+export function discoverAndIndexSelectedDestinationFolder(indexedFolder: string, force = false) {
+  startImageIndexScan((shouldPause) => listDiscoveredImages('destination', shouldPause, indexedFolder), indexedFolder, force, 'destination')
+}
+
+export function ensureSourceIndexScan() {
+  restoreStagedImagesToSource()
+  if (!hasCompletedSourceIndexScan(scopeRoot('sandbox'))) discoverAndIndexSourceImages()
 }
 
 export async function validateImageFolders() {
-  await Promise.all((['sandbox', 'staged', 'destination'] as const).map((scope) => fs.realpath(scopeRoot(scope))))
+  await Promise.all((['sandbox', 'destination'] as const).map((scope) => fs.realpath(scopeRoot(scope))))
 }
 
 export async function getFolderOverview() {
-  const folderTrees = await Promise.all((['sandbox', 'staged', 'destination'] as const).map(async (scope) => {
-    const root = await fs.realpath(scopeRoot(scope))
-    return { scope, root, ...(await walkImageTree(root)) }
-  }))
-  const sandboxFolder = folderTrees.find((folder) => folder.scope === 'sandbox')!
-  const stagedFolder = folderTrees.find((folder) => folder.scope === 'staged')!
-  const destinationFolder = folderTrees.find((folder) => folder.scope === 'destination')!
+  const [sourceRoot, destinationRoot] = await Promise.all([
+    fs.realpath(scopeRoot('sandbox')),
+    fs.realpath(scopeRoot('destination')),
+  ])
+  const [sourceFolderPaths, destinationFolderPaths] = await Promise.all([
+    walkFolders(sourceRoot),
+    walkFolders(destinationRoot),
+  ])
+  const indexedCounts = countIndexedImages()
   const counts = {
-    sandbox: sandboxFolder.files.length,
-    staged: stagedFolder.files.length,
-    destination: destinationFolder.files.length,
+    sandbox: indexedCounts.sandbox + indexedCounts.staged,
+    staged: 0,
+    destination: indexedCounts.destination,
   }
-  const staged = await Promise.all(stagedFolder.files.slice(0, 1000).map(async (fullPath) => {
-    try {
-      const info = await fs.stat(fullPath)
-      return toLocalImage({
-        id: path.relative(stagedFolder.root, fullPath).split(path.sep).join('/'),
-        name: path.basename(fullPath),
-        scope: 'staged',
-        size: info.size,
-        mtimeMs: info.mtimeMs,
-      })
-    } catch (error) {
-      if (isMissingPath(error)) return undefined
-      throw error
-    }
-  }))
-  const destinationFolders = destinationFolder.folders
-    .map((fullPath) => path.relative(destinationFolder.root, fullPath).split(path.sep).join('/'))
+  const sourceFolders = sourceFolderPaths
+    .map((fullPath) => path.relative(sourceRoot, fullPath).split(path.sep).join('/'))
     .sort((a, b) => a.localeCompare(b))
-  return { counts, staged: staged.filter((image): image is LocalImage => Boolean(image)), folders: destinationFolders }
+  const destinationFolders = destinationFolderPaths
+    .map((fullPath) => path.relative(destinationRoot, fullPath).split(path.sep).join('/'))
+    .sort((a, b) => a.localeCompare(b))
+  return { counts, sourceFolders, destinationFolders, folders: destinationFolders }
 }
 
 export async function ensureFolderWithin(scope: ImageScope, relativeFolder: string) {
@@ -295,17 +340,10 @@ export async function deleteEmptyFolderWithin(scope: ImageScope, relativeFolder:
 
 export async function listFolders(scope: ImageScope): Promise<string[]> {
   const root = await fs.realpath(scopeRoot(scope))
-  const { folders } = await walkImageTree(root)
+  const folders = await walkFolders(root)
   return folders
     .map((fullPath) => path.relative(root, fullPath).split(path.sep).join('/'))
     .sort((a, b) => a.localeCompare(b))
-}
-
-export async function restoreAllStagedImages() {
-  const root = await fs.realpath(scopeRoot('staged'))
-  const ids = (await walkImages(root)).map((filePath) => path.relative(root, filePath).split(path.sep).join('/'))
-  if (!ids.length) return []
-  return moveImages('staged', ids, 'sandbox')
 }
 
 export async function moveImages(scope: ImageScope, ids: string[], targetScope: ImageScope, targetFolder = '') {
@@ -379,6 +417,102 @@ export async function moveImages(scope: ImageScope, ids: string[], targetScope: 
     await Promise.all(targets.map(({ source }) => removeIndexedImagePath(source)))
   }
   return targets.map(({ destination }) => destination)
+}
+
+export async function renumberSourceFolderImages(indexedFolder: string) {
+  const { root, path: scanRoot } = await resolveFolderWithin('sandbox', indexedFolder)
+  const paths = await walkImages(scanRoot)
+  const files = await Promise.all(paths.map(async (source) => {
+    const info = await fs.stat(source)
+    return {
+      source,
+      id: path.relative(root, source).split(path.sep).join('/'),
+      extension: path.extname(source),
+      addedAt: info.birthtimeMs > 0 ? info.birthtimeMs : info.ctimeMs,
+      info,
+    }
+  }))
+  files.sort((a, b) => a.addedAt - b.addedAt || a.source.localeCompare(b.source))
+  const folderName = path.basename(scanRoot)
+  const sourcePaths = new Set(files.map((file) => path.resolve(file.source)))
+  const targets = files.map((file, index) => ({
+    ...file,
+    destination: path.join(path.dirname(file.source), `${folderName}_${index + 1}${file.extension}`),
+    temporary: path.join(path.dirname(file.source), `.image-sorter-${randomUUID()}-${index}.tmp`),
+  }))
+
+  for (const target of targets) {
+    try {
+      await fs.access(target.destination)
+      if (!sourcePaths.has(path.resolve(target.destination))) throw new Error(`Cannot renumber images because ${path.basename(target.destination)} already exists`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+
+  const moved: { source: string; currentPath: string; indexedPath: string }[] = []
+  const movedBySource = new Map<string, (typeof moved)[number]>()
+  const updateIndexPath = async (from: string, to: string) => {
+    const info = await fs.stat(to)
+    updateIndexedImagePath(from, {
+      path: to,
+      scope: 'sandbox',
+      id: path.relative(root, to).split(path.sep).join('/'),
+      name: path.basename(to),
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      ctimeMs: info.ctimeMs,
+    })
+  }
+
+  try {
+    for (const target of targets) {
+      await fs.rename(target.source, target.temporary)
+      const record = { source: target.source, currentPath: target.temporary, indexedPath: target.source }
+      moved.push(record)
+      movedBySource.set(target.source, record)
+      await updateIndexPath(target.source, target.temporary)
+      record.indexedPath = target.temporary
+    }
+    for (const target of targets) {
+      const record = movedBySource.get(target.source)!
+      await fs.rename(target.temporary, target.destination)
+      record.currentPath = target.destination
+      await updateIndexPath(target.temporary, target.destination)
+      record.indexedPath = target.destination
+    }
+    const replacements = new Map(targets.map((target) => [target.id, path.relative(root, target.destination).split(path.sep).join('/')]))
+    await updateDuplicateHistoryPaths(replacements)
+  } catch (error) {
+    for (const record of [...moved].reverse()) {
+      try {
+        if (record.currentPath !== record.source) await fs.rename(record.currentPath, record.source)
+        if (record.indexedPath !== record.source) await updateIndexPath(record.indexedPath, record.source)
+      } catch {
+        // Keep rolling back other image paths if one restore fails.
+      }
+    }
+    throw error
+  }
+
+  return { renamed: targets.length }
+}
+
+async function updateDuplicateHistoryPaths(replacements: Map<string, string>) {
+  if (!replacements.size) return
+  const history = await readDuplicateHistory()
+  let changed = false
+  const keys = history.map((key) => {
+    if (!key.startsWith('sandbox:')) return key
+    const id = key.slice('sandbox:'.length)
+    const replacement = replacements.get(id)
+    if (!replacement) return key
+    changed = true
+    return `sandbox:${replacement}`
+  })
+  if (!changed) return
+  await fs.mkdir(path.dirname(historyPath()), { recursive: true })
+  await fs.writeFile(historyPath(), JSON.stringify({ keys }, null, 2), { mode: 0o600 })
 }
 
 export async function deleteImage(scope: ImageScope, id: string) {

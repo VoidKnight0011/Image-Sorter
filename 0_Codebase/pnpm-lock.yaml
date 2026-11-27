@@ -46,9 +46,6 @@ importers:
       react-dom:
         specifier: ^19
         version: 19.2.4(react@19.2.4)
-      sharp:
-        specifier: ^0.35.5
-        version: 0.35.5(@types/node@24.10.4)
       swr:
         specifier: ^2.5.1
         version: 2.5.1(react@19.2.4)
@@ -1048,7 +1045,8 @@ snapshots:
 
   '@floating-ui/utils@0.2.11': {}
 
-  '@img/colour@1.1.0': {}
+  '@img/colour@1.1.0':
+    optional: true
 
   '@img/sharp-darwin-arm64@0.35.5':
     optionalDependencies:
@@ -1474,7 +1472,8 @@ snapshots:
   semver@6.3.1:
     optional: true
 
-  semver@7.8.5: {}
+  semver@7.8.5:
+    optional: true
 
   sharp@0.35.5(@types/node@24.10.4):
     dependencies:
@@ -1508,6 +1507,7 @@ snapshots:
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
       '@types/node': 24.10.4
+    optional: true
 
   source-map-js@1.2.2: {}
 

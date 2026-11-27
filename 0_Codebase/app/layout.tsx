@@ -4,7 +4,7 @@ import './globals.css'
 
 export const metadata: Metadata = {
   title: 'Image Sorter',
-  description: 'A local-first workspace for reviewing duplicate images and sorting files into folders.',
+  description: 'A local-first image sorter that organizes images from 1_Source into 2_Destination and reviews exact duplicates.',
   generator: 'Image Sorter',
   icons: {
     icon: [

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { clearImageIndexForRebuild, discoverAndIndexImages, getImageIndexStatus, requestImageIndexPause, validateImageFolders } from '@/lib/local-image-sorter'
+import { clearImageIndexForRebuild, discoverAndIndexSelectedDestinationFolder, discoverAndIndexSelectedSourceFolder, discoverAndIndexSourceImages, getImageIndexStatus, prepareImageIndexScan, requestImageIndexPause, requestImageIndexStop, resolveFolderWithin } from '@/lib/local-image-sorter'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -11,30 +11,45 @@ export async function POST(request: Request) {
       if (!requestImageIndexPause()) return NextResponse.json({ error: 'The image index is not currently being built' }, { status: 409 })
       return NextResponse.json(getImageIndexStatus(), { status: 202 })
     }
-    if (body?.action === 'resume') {
-      if (getImageIndexStatus().status !== 'paused') return NextResponse.json({ error: 'The image index is not paused' }, { status: 409 })
-      await validateImageFolders()
-      discoverAndIndexImages(true)
+    if (body?.action === 'stop') {
+      if (!requestImageIndexStop()) return NextResponse.json({ error: 'The image index is not currently being built' }, { status: 409 })
       return NextResponse.json(getImageIndexStatus(), { status: 202 })
     }
-    if (body?.action !== 'rebuild') return NextResponse.json({ error: 'A full rebuild action is required' }, { status: 400 })
-    await validateImageFolders()
-    if (!clearImageIndexForRebuild()) return NextResponse.json({ error: 'The image index is already being built' }, { status: 409 })
-    discoverAndIndexImages(true)
+    if (body?.action === 'resume') {
+      const status = getImageIndexStatus()
+      if (status.status !== 'paused' && status.status !== 'stopped') return NextResponse.json({ error: 'The image index is not paused or stopped' }, { status: 409 })
+      if (!status.indexedFolder) return NextResponse.json({ error: 'Choose a folder before scanning' }, { status: 400 })
+      if (status.indexedScope === 'destination') {
+        await resolveFolderWithin('destination', status.indexedFolder)
+        discoverAndIndexSelectedDestinationFolder(status.indexedFolder, true)
+      } else if (status.indexedScope === 'source' && status.indexedFolder !== '.') {
+        await resolveFolderWithin('sandbox', status.indexedFolder)
+        discoverAndIndexSelectedSourceFolder(status.indexedFolder, true)
+      } else {
+        discoverAndIndexSourceImages(true)
+      }
+      return NextResponse.json(getImageIndexStatus(), { status: 202 })
+    }
+    if (body?.action === 'scan') {
+      if (typeof body.folder !== 'string') return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
+      await resolveFolderWithin('destination', body.folder)
+      if (!prepareImageIndexScan(body.folder, 'destination')) return NextResponse.json({ error: 'The image index is already being built' }, { status: 409 })
+      discoverAndIndexSelectedDestinationFolder(body.folder, true)
+      return NextResponse.json(getImageIndexStatus(), { status: 202 })
+    }
+    if (body?.action !== 'rebuild') return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
+    const indexedFolder = typeof body.folder === 'string' ? body.folder : getImageIndexStatus().indexedFolder
+    if (!indexedFolder) return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
+    await resolveFolderWithin('destination', indexedFolder)
+    if (!clearImageIndexForRebuild(indexedFolder, 'destination')) return NextResponse.json({ error: 'The image index is already being built' }, { status: 409 })
+    discoverAndIndexSelectedDestinationFolder(indexedFolder, true)
     return NextResponse.json(getImageIndexStatus(), { status: 202 })
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Could not scan local image folders'
+    const message = error instanceof Error ? error.message : 'Could not scan the selected destination folder'
     return NextResponse.json({ error: message }, { status: 503 })
   }
 }
 
 export async function GET() {
-  try {
-    await validateImageFolders()
-    discoverAndIndexImages()
-    return NextResponse.json(getImageIndexStatus())
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Could not scan local image folders'
-    return NextResponse.json({ status: 'error', processed: 0, total: 0, failed: 0, percent: 0, error: message }, { status: 503 })
-  }
+  return NextResponse.json(getImageIndexStatus())
 }

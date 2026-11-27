@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server'
 import {
   getFolderOverview,
-  discoverAndIndexImages,
-  findDuplicatePair,
+  findNextDuplicatePair,
   getImageIndexStatus,
+  ensureSourceIndexScan,
   listFailedIndexedImages,
   getAvailableIndexedImages,
   getSourceFolderName,
+  getDestinationFolderName,
   readDuplicateHistory,
   validateImageFolders,
 } from '@/lib/local-image-sorter'
@@ -14,34 +15,37 @@ import {
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const mode = new URL(request.url).searchParams.get('mode')
+    const duplicatesMode = mode === 'duplicates'
     await validateImageFolders()
-    discoverAndIndexImages()
+    if (!duplicatesMode) ensureSourceIndexScan()
 
     const [sandbox, folderOverview, historyKeys] = await Promise.all([
-      getAvailableIndexedImages('sandbox', 1),
+      duplicatesMode ? Promise.resolve([]) : getAvailableIndexedImages('sandbox'),
       getFolderOverview(),
       readDuplicateHistory(),
     ])
-    const { staged, counts, folders } = folderOverview
+    const { counts, folders } = folderOverview
     const index = getImageIndexStatus()
-    const nextDuplicate = sandbox[0]
-    const duplicatePair = index.status === 'ready' && nextDuplicate
-      ? await findDuplicatePair(nextDuplicate)
+    const duplicatePair = index.status === 'ready' && index.indexedScope === 'destination' && index.indexedFolder
+      ? await findNextDuplicatePair(index.indexedFolder)
       : undefined
 
     return NextResponse.json({
       ready: true,
       sandbox,
-      staged,
       counts,
       folders,
+      sourceFolders: folderOverview.sourceFolders,
+      destinationFolders: folderOverview.destinationFolders,
       historyKeys,
-      unreadableImages: listFailedIndexedImages(),
+      unreadableImages: index.indexedScope === 'destination' && index.indexedFolder ? listFailedIndexedImages(['destination'], index.indexedFolder) : [],
       duplicatePairs: duplicatePair ? [duplicatePair] : [],
       index,
       sourceFolder: getSourceFolderName(),
+      destinationFolder: getDestinationFolderName(),
     })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Could not read local image folders'

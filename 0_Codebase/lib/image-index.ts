@@ -3,7 +3,6 @@ import { chmodSync, createReadStream, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import sharp from 'sharp'
 
 export type IndexedImage = {
   path: string
@@ -20,32 +19,40 @@ export type IndexedImage = {
 
 export type DiscoveredImage = Omit<IndexedImage, 'sha256' | 'differenceHash' | 'fingerprintError'>
 export type IndexStatus = {
-  status: 'scanning' | 'paused' | 'ready' | 'error'
+  status: 'scanning' | 'paused' | 'stopped' | 'ready' | 'error'
   processed: number
   total: number
   failed: number
   percent: number
   scopeCounts: { sandbox: number; staged: number; destination: number }
   pauseRequested?: boolean
+  stopRequested?: boolean
   error?: string
+  indexedFolder?: string
+  indexedScope?: 'source' | 'destination'
 }
 
-export type IndexedDuplicate = { image: IndexedImage; distance: number }
+export type IndexedDuplicatePair = { current: IndexedImage; match: IndexedImage; distance: number }
 
 const HASH_VERSION = 1
-const MATCH_THRESHOLD = 8
 const CHUNK_COLUMNS = Array.from({ length: 9 }, (_, index) => `chunk_${index}`)
 const SCAN_INTERVAL_MS = 15_000
 const HASH_BATCH_SIZE = 24
 const HASH_CONCURRENCY = 4
 
-type FingerprintedImage = { sha256: string; differenceHash: string; chunks: string[] }
-type IndexRuntime = { database?: DatabaseSync; scanPromise?: Promise<void>; lastScanAt: number; pauseRequested: boolean }
+type FingerprintedImage = { sha256: string }
+type ScanRequest = {
+  discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>
+  indexedFolder: string
+  indexedScope: NonNullable<IndexStatus['indexedScope']>
+  sourceRoot: string
+}
+type IndexRuntime = { database?: DatabaseSync; scanPromise?: Promise<void>; pendingScan?: ScanRequest; lastScanAt: number; pauseRequested: boolean; stopRequested: boolean }
 type GlobalWithImageIndex = typeof globalThis & { __imageSorterIndexRuntime?: IndexRuntime }
 
 function getRuntime() {
   const root = globalThis as GlobalWithImageIndex
-  if (!root.__imageSorterIndexRuntime) root.__imageSorterIndexRuntime = { lastScanAt: 0, pauseRequested: false }
+  if (!root.__imageSorterIndexRuntime) root.__imageSorterIndexRuntime = { lastScanAt: 0, pauseRequested: false, stopRequested: false }
   return root.__imageSorterIndexRuntime
 }
 
@@ -132,14 +139,18 @@ function saveStatus(status: IndexStatus) {
   `).run(JSON.stringify(status))
 }
 
-function getIndexCounts() {
+function getIndexCounts(scannedScopes?: IndexedImage['scope'][], indexedFolder?: string) {
   const database = getDatabase()
+  const scopeFilter = scannedScopes?.length ? `WHERE scope IN (${scannedScopes.map(() => '?').join(', ')})` : 'WHERE 1 = 1'
+  const folderFilter = indexedFolder && indexedFolder !== '.' ? `AND (id = ? OR substr(id, 1, length(?) + 1) = ? || '/')` : ''
+  const folderValues = indexedFolder && indexedFolder !== '.' ? [indexedFolder, indexedFolder, indexedFolder] : []
   const totals = database.prepare(`
     SELECT COUNT(*) AS total,
       SUM(CASE WHEN hash_version = ? THEN 1 ELSE 0 END) AS processed,
       SUM(CASE WHEN fingerprint_error = 1 THEN 1 ELSE 0 END) AS failed
     FROM image_fingerprints
-  `).get(HASH_VERSION) as { total: number; processed: number | null; failed: number | null }
+    ${scopeFilter} ${folderFilter}
+  `).get(HASH_VERSION, ...(scannedScopes ?? []), ...folderValues) as { total: number; processed: number | null; failed: number | null }
   const scopes = database.prepare('SELECT scope, COUNT(*) AS count FROM image_fingerprints GROUP BY scope').all() as { scope: IndexedImage['scope']; count: number }[]
   const scopeCounts = {
     sandbox: scopes.find((row) => row.scope === 'sandbox')?.count ?? 0,
@@ -149,7 +160,7 @@ function getIndexCounts() {
   return { total: totals.total, processed: totals.processed ?? 0, failed: totals.failed ?? 0, scopeCounts }
 }
 
-function makeStatus(status: IndexStatus['status'], total: number, processed: number, failed: number, error?: string, scopeCounts = getIndexCounts().scopeCounts): IndexStatus {
+function makeStatus(status: IndexStatus['status'], total: number, processed: number, failed: number, error?: string, scopeCounts = getIndexCounts().scopeCounts, indexedFolder?: string, indexedScope?: IndexStatus['indexedScope']): IndexStatus {
   return {
     status,
     total,
@@ -158,51 +169,93 @@ function makeStatus(status: IndexStatus['status'], total: number, processed: num
     scopeCounts,
     percent: total ? Math.round((processed / total) * 100) : status === 'ready' ? 100 : 0,
     ...(status === 'scanning' && getRuntime().pauseRequested ? { pauseRequested: true } : {}),
+    ...(status === 'scanning' && getRuntime().stopRequested ? { stopRequested: true } : {}),
     ...(error ? { error } : {}),
+    ...(indexedFolder ? { indexedFolder } : {}),
+    ...(indexedScope ? { indexedScope } : {}),
   }
 }
 
 export function getImageIndexStatus() {
-  return readStatus() ?? makeStatus('scanning', 0, 0, 0)
+  const status = readStatus()
+  return status ? { ...status, scopeCounts: getIndexCounts().scopeCounts } : makeStatus('ready', 0, 0, 0)
 }
 
-export function clearImageIndexForRebuild() {
+export function prepareImageIndexScan(indexedFolder: string, indexedScope: NonNullable<IndexStatus['indexedScope']> = 'destination') {
+  const runtime = getRuntime()
+  if (runtime.scanPromise) {
+    const current = readStatus()
+    return indexedScope === 'destination' && current?.indexedScope === 'source' && !runtime.pendingScan
+  }
+  const database = getDatabase()
+  runTransaction(database, () => {
+    database.prepare("DELETE FROM image_index_meta WHERE key = 'status'").run()
+  })
+  runtime.lastScanAt = 0
+  runtime.pauseRequested = false
+  runtime.stopRequested = false
+  saveStatus(makeStatus('scanning', 0, 0, 0, undefined, { sandbox: 0, staged: 0, destination: 0 }, indexedFolder, indexedScope))
+  return true
+}
+
+export function clearImageIndexForRebuild(indexedFolder = '.', indexedScope: NonNullable<IndexStatus['indexedScope']> = 'destination') {
   const runtime = getRuntime()
   if (runtime.scanPromise) return false
   const database = getDatabase()
   runTransaction(database, () => {
-    database.exec('DELETE FROM image_fingerprints; DELETE FROM image_index_meta;')
+    if (indexedScope === 'source') {
+      if (indexedFolder === '.') {
+        database.prepare("DELETE FROM image_fingerprints WHERE scope IN ('sandbox', 'staged')").run()
+      } else {
+        database.prepare("DELETE FROM image_fingerprints WHERE scope IN ('sandbox', 'staged') AND (id = ? OR substr(id, 1, length(?) + 1) = ? || '/')").run(indexedFolder, indexedFolder, indexedFolder)
+      }
+    } else if (indexedFolder === '.') {
+      database.prepare("DELETE FROM image_fingerprints WHERE scope = 'destination'").run()
+    } else {
+      database.prepare("DELETE FROM image_fingerprints WHERE scope = 'destination' AND (id = ? OR substr(id, 1, length(?) + 1) = ? || '/')").run(indexedFolder, indexedFolder, indexedFolder)
+    }
+    database.prepare("DELETE FROM image_index_meta WHERE key = 'status'").run()
   })
   runtime.lastScanAt = 0
   runtime.pauseRequested = false
-  saveStatus(makeStatus('scanning', 0, 0, 0))
+  runtime.stopRequested = false
+  saveStatus(makeStatus('scanning', 0, 0, 0, undefined, { sandbox: 0, staged: 0, destination: 0 }, indexedFolder, indexedScope))
   return true
+}
+
+export function hasCompletedSourceIndexScan(sourceRoot: string) {
+  const row = getDatabase().prepare('SELECT value FROM image_index_meta WHERE key = ?').get('source_scan_complete') as { value: string } | undefined
+  return row?.value === sourceRoot
+}
+
+function markSourceIndexScanComplete(sourceRoot: string) {
+  getDatabase().prepare(`
+    INSERT INTO image_index_meta (key, value) VALUES ('source_scan_complete', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(sourceRoot)
 }
 
 export function requestImageIndexPause() {
   const runtime = getRuntime()
   const status = readStatus()
-  if (!runtime.scanPromise || status?.status !== 'scanning') return false
+  if (!runtime.scanPromise || status?.status !== 'scanning' || runtime.stopRequested) return false
   runtime.pauseRequested = true
   saveStatus({ ...status, pauseRequested: true })
   return true
 }
 
-function chunksFromHash(hash: string) {
-  const chunks: string[] = []
-  let start = 0
-  for (let index = 0; index < 9; index++) {
-    const length = index < 1 ? 8 : 7
-    chunks.push(hash.slice(start, start + length))
-    start += length
+export function requestImageIndexStop() {
+  const runtime = getRuntime()
+  const status = readStatus()
+  if (!status || !['scanning', 'paused'].includes(status.status)) return false
+  if (!runtime.scanPromise) {
+    saveStatus({ ...status, status: 'stopped', pauseRequested: undefined, stopRequested: undefined })
+    return true
   }
-  return chunks
-}
-
-function hammingDistance(first: string, second: string) {
-  let distance = 0
-  for (let index = 0; index < first.length; index++) if (first[index] !== second[index]) distance++
-  return distance
+  runtime.pauseRequested = false
+  runtime.stopRequested = true
+  saveStatus({ ...status, status: 'scanning', pauseRequested: undefined, stopRequested: true })
+  return true
 }
 
 function mapIndexedRow(row: Record<string, unknown>): IndexedImage {
@@ -222,22 +275,26 @@ function mapIndexedRow(row: Record<string, unknown>): IndexedImage {
 
 const imageColumns = 'path, scope, id, name, size, mtime_ms, ctime_ms, sha256, difference_hash, fingerprint_error'
 
-export function listIndexedImages(scope: IndexedImage['scope'], limit: number) {
-  const rows = getDatabase().prepare(`
+export function listIndexedImages(scope: IndexedImage['scope'], limit?: number) {
+  const query = `
     SELECT ${imageColumns} FROM image_fingerprints
     WHERE scope = ?
     ORDER BY mtime_ms ASC, name COLLATE NOCASE ASC
-    LIMIT ?
-  `).all(scope, limit) as Record<string, unknown>[]
+    ${limit === undefined ? '' : 'LIMIT ?'}
+  `
+  const rows = (limit === undefined ? getDatabase().prepare(query).all(scope) : getDatabase().prepare(query).all(scope, limit)) as Record<string, unknown>[]
   return rows.map(mapIndexedRow)
 }
 
-export function listFailedIndexedImages() {
+export function listFailedIndexedImages(scannedScopes?: IndexedImage['scope'][], indexedFolder?: string) {
+  const scopeFilter = scannedScopes?.length ? `AND scope IN (${scannedScopes.map(() => '?').join(', ')})` : ''
+  const folderFilter = indexedFolder && indexedFolder !== '.' ? `AND (id = ? OR substr(id, 1, length(?) + 1) = ? || '/')` : ''
+  const folderValues = indexedFolder && indexedFolder !== '.' ? [indexedFolder, indexedFolder, indexedFolder] : []
   const rows = getDatabase().prepare(`
     SELECT path, scope, id, name FROM image_fingerprints
-    WHERE fingerprint_error = 1
+    WHERE fingerprint_error = 1 ${scopeFilter} ${folderFilter}
     ORDER BY scope, name COLLATE NOCASE ASC
-  `).all() as { path: string; scope: IndexedImage['scope']; id: string; name: string }[]
+  `).all(...(scannedScopes ?? []), ...folderValues) as { path: string; scope: IndexedImage['scope']; id: string; name: string }[]
   return rows
 }
 
@@ -252,66 +309,49 @@ export function countIndexedImages() {
   }
 }
 
-export function findIndexedDuplicate(currentPath: string, threshold = MATCH_THRESHOLD): IndexedDuplicate | undefined {
+export function findNextIndexedDuplicate(indexedFolder = '.', reviewedIds: string[] = []) {
   const database = getDatabase()
-  const currentRow = database.prepare(`SELECT ${imageColumns} FROM image_fingerprints WHERE path = ?`).get(currentPath) as Record<string, unknown> | undefined
-  if (!currentRow) return undefined
-  const current = mapIndexedRow(currentRow)
-  if (!current.sha256 || !current.differenceHash) return undefined
-  const order = `ORDER BY CASE scope WHEN 'sandbox' THEN 0 WHEN 'staged' THEN 1 ELSE 2 END, mtime_ms ASC, name COLLATE NOCASE ASC`
-  const exact = database.prepare(`
-    SELECT ${imageColumns} FROM image_fingerprints
-    WHERE sha256 = ? AND path <> ? AND fingerprint_error = 0
-    ${order}
+  const folderPattern = indexedFolder === '.' ? '' : `AND (current.id = ? OR substr(current.id, 1, length(?) + 1) = ? || '/') AND (candidate.id = ? OR substr(candidate.id, 1, length(?) + 1) = ? || '/')`
+  const folderValues = indexedFolder === '.' ? [] : [indexedFolder, indexedFolder, indexedFolder, indexedFolder, indexedFolder, indexedFolder]
+  const reviewed = [...new Set(reviewedIds)].slice(0, 30_000)
+  const reviewedPattern = reviewed.length ? `AND current.id NOT IN (${reviewed.map(() => '?').join(', ')})` : ''
+  const pair = database.prepare(`
+    SELECT current.path AS current_path, candidate.path AS match_path
+    FROM image_fingerprints AS current
+    JOIN image_fingerprints AS candidate
+      ON current.sha256 = candidate.sha256
+    WHERE current.scope = 'destination' AND candidate.scope = 'destination'
+      AND current.path <> candidate.path
+      AND current.sha256 IS NOT NULL AND current.hash_version = ? AND current.fingerprint_error = 0
+      AND candidate.hash_version = ? AND candidate.fingerprint_error = 0
+      AND (current.ctime_ms > candidate.ctime_ms OR (current.ctime_ms = candidate.ctime_ms AND current.path > candidate.path))
+      ${folderPattern}
+      ${reviewedPattern}
+    ORDER BY current.ctime_ms DESC, current.name COLLATE NOCASE DESC, current.path DESC,
+      candidate.ctime_ms ASC, candidate.name COLLATE NOCASE ASC, candidate.path ASC
     LIMIT 1
-  `).get(current.sha256, currentPath) as Record<string, unknown> | undefined
-  if (exact) return { image: mapIndexedRow(exact), distance: 0 }
+  `).get(HASH_VERSION, HASH_VERSION, ...folderValues, ...reviewed) as { current_path: string; match_path: string } | undefined
+  if (!pair) return undefined
 
-  const chunks = chunksFromHash(current.differenceHash)
-  const matchingChunks = CHUNK_COLUMNS.map((column) => `${column} = ?`).join(' OR ')
-  const possible = database.prepare(`
-    SELECT ${imageColumns} FROM image_fingerprints
-    WHERE path <> ? AND fingerprint_error = 0 AND (${matchingChunks})
-    ${order}
-  `).all(currentPath, ...chunks) as Record<string, unknown>[]
-
-  let closest: IndexedDuplicate | undefined
-  for (const row of possible) {
-    const image = mapIndexedRow(row)
-    if (!image.differenceHash) continue
-    const distance = hammingDistance(current.differenceHash, image.differenceHash)
-    if (distance <= threshold && (!closest || distance < closest.distance)) closest = { image, distance }
-  }
-  return closest
+  const currentRow = database.prepare(`SELECT ${imageColumns} FROM image_fingerprints WHERE path = ?`).get(pair.current_path) as Record<string, unknown> | undefined
+  const matchRow = database.prepare(`SELECT ${imageColumns} FROM image_fingerprints WHERE path = ?`).get(pair.match_path) as Record<string, unknown> | undefined
+  if (!currentRow || !matchRow) return undefined
+  return { current: mapIndexedRow(currentRow), match: mapIndexedRow(matchRow), distance: 0 }
 }
 
 async function fingerprintImage(image: IndexedImage): Promise<FingerprintedImage> {
-  const source = createReadStream(image.path)
   const sha256 = createHash('sha256')
-  const imageProcessor = sharp({ animated: false })
-    .rotate()
-    .greyscale()
-    .resize(9, 8, { fit: 'fill' })
-    .raw()
-  source.on('data', (chunk) => { sha256.update(chunk) })
-  source.pipe(imageProcessor)
-  const pixels = await imageProcessor.toBuffer()
-
-  let differenceHash = ''
-  for (let y = 0; y < 8; y++) {
-    for (let x = 0; x < 8; x++) differenceHash += pixels[y * 9 + x] > pixels[y * 9 + x + 1] ? '1' : '0'
-  }
-
-  return { sha256: sha256.digest('hex'), differenceHash, chunks: chunksFromHash(differenceHash) }
+  for await (const chunk of createReadStream(image.path)) sha256.update(chunk)
+  return { sha256: sha256.digest('hex') }
 }
 
-function upsertDiscoveredImages(files: DiscoveredImage[]) {
+function upsertDiscoveredImages(files: DiscoveredImage[], scannedScopes: IndexedImage['scope'][], indexedFolder: string) {
   const database = getDatabase()
   const upsert = database.prepare(`
     INSERT INTO image_fingerprints (path, scope, id, name, size, mtime_ms, ctime_ms)
     VALUES (@path, @scope, @id, @name, @size, @mtimeMs, @ctimeMs)
     ON CONFLICT(path) DO UPDATE SET
-      scope = excluded.scope,
+      scope = CASE WHEN image_fingerprints.scope = 'staged' AND excluded.scope = 'sandbox' THEN 'staged' ELSE excluded.scope END,
       id = excluded.id,
       name = excluded.name,
       size = excluded.size,
@@ -324,14 +364,15 @@ function upsertDiscoveredImages(files: DiscoveredImage[]) {
       fingerprint_error = CASE WHEN image_fingerprints.size <> excluded.size OR image_fingerprints.mtime_ms <> excluded.mtime_ms OR image_fingerprints.ctime_ms <> excluded.ctime_ms OR image_fingerprints.hash_version <> ${HASH_VERSION} THEN 0 ELSE image_fingerprints.fingerprint_error END
   `)
   const remove = database.prepare('DELETE FROM image_fingerprints WHERE path = ?')
-  const existing = database.prepare('SELECT path, size, mtime_ms, ctime_ms, hash_version FROM image_fingerprints').all() as { path: string; size: number; mtime_ms: number; ctime_ms: number; hash_version: number }[]
+  const existing = database.prepare(`SELECT path, id, size, mtime_ms, ctime_ms, hash_version FROM image_fingerprints WHERE scope IN (${scannedScopes.map(() => '?').join(', ')})`).all(...scannedScopes) as { path: string; id: string; size: number; mtime_ms: number; ctime_ms: number; hash_version: number }[]
+  const folderRows = indexedFolder === '.' ? existing : existing.filter((row) => row.id === indexedFolder || row.id.startsWith(`${indexedFolder}/`))
   const byPath = new Map(existing.map((row) => [row.path, row]))
   const incomingPaths = new Set(files.map((file) => file.path))
   const changed = files.filter((file) => {
     const previous = byPath.get(file.path)
     return !previous || previous.size !== file.size || previous.mtime_ms !== file.mtimeMs || previous.ctime_ms !== file.ctimeMs || previous.hash_version !== HASH_VERSION
   })
-  const stale = existing.filter((row) => !incomingPaths.has(row.path)).map((row) => row.path)
+  const stale = folderRows.filter((row) => !incomingPaths.has(row.path)).map((row) => row.path)
 
   for (let start = 0; start < changed.length; start += 500) {
     const batch = changed.slice(start, start + 500)
@@ -343,13 +384,15 @@ function upsertDiscoveredImages(files: DiscoveredImage[]) {
   }
 }
 
-function getPendingImages(limit: number) {
+function getPendingImages(limit: number, scannedScopes: IndexedImage['scope'][], indexedFolder: string) {
+  const folderFilter = indexedFolder === '.' ? '' : `AND (id = ? OR substr(id, 1, length(?) + 1) = ? || '/')`
+  const folderValues = indexedFolder === '.' ? [] : [indexedFolder, indexedFolder, indexedFolder]
   const rows = getDatabase().prepare(`
     SELECT ${imageColumns} FROM image_fingerprints
-    WHERE hash_version <> ?
+    WHERE hash_version <> ? AND scope IN (${scannedScopes.map(() => '?').join(', ')}) ${folderFilter}
     ORDER BY mtime_ms ASC, name COLLATE NOCASE ASC
     LIMIT ?
-  `).all(HASH_VERSION, limit) as Record<string, unknown>[]
+  `).all(HASH_VERSION, ...scannedScopes, ...folderValues, limit) as Record<string, unknown>[]
   return rows.map(mapIndexedRow)
 }
 
@@ -358,8 +401,8 @@ function storeFingerprints(results: { image: IndexedImage; result?: Fingerprinte
   let completed = 0
   let failed = 0
   const success = database.prepare(`
-    UPDATE image_fingerprints SET sha256 = ?, difference_hash = ?,
-      ${CHUNK_COLUMNS.map((column) => `${column} = ?`).join(', ')},
+    UPDATE image_fingerprints SET sha256 = ?, difference_hash = NULL,
+      ${CHUNK_COLUMNS.map((column) => `${column} = NULL`).join(', ')},
       hash_version = ?, fingerprint_error = 0
     WHERE path = ? AND size = ? AND mtime_ms = ? AND ctime_ms = ?
   `)
@@ -370,7 +413,7 @@ function storeFingerprints(results: { image: IndexedImage; result?: Fingerprinte
   runTransaction(database, () => {
     for (const { image, result } of results) {
       const update = result
-        ? success.run(result.sha256, result.differenceHash, ...result.chunks, HASH_VERSION, image.path, image.size, image.mtimeMs, image.ctimeMs)
+        ? success.run(result.sha256, HASH_VERSION, image.path, image.size, image.mtimeMs, image.ctimeMs)
         : failure.run(HASH_VERSION, image.path, image.size, image.mtimeMs, image.ctimeMs)
       const changedRows = Number(update.changes)
       if (changedRows) {
@@ -382,48 +425,60 @@ function storeFingerprints(results: { image: IndexedImage; result?: Fingerprinte
   return { completed, failed }
 }
 
-async function runWithConcurrency<T, R>(items: T[], concurrency: number, task: (item: T) => Promise<R>) {
-  const results: R[] = new Array(items.length)
+async function runWithConcurrency<T, R>(items: T[], concurrency: number, task: (item: T) => Promise<R>, shouldStop: () => boolean = () => false) {
+  const results: R[] = []
   let nextIndex = 0
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (true) {
+    while (!shouldStop()) {
       const index = nextIndex++
       if (index >= items.length) return
-      results[index] = await task(items[index])
+      results.push(await task(items[index]))
     }
   }))
   return results
 }
 
-export function startImageIndexScan(discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>, force = false) {
+export function startImageIndexScan(discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>, indexedFolder: string, force = false, indexedScope: NonNullable<IndexStatus['indexedScope']> = 'destination', sourceRoot = '') {
   const runtime = getRuntime()
-  if (runtime.scanPromise) return
+  if (runtime.scanPromise) {
+    const current = readStatus()
+    if (indexedScope === 'destination' && current?.indexedScope === 'source' && !runtime.pendingScan) {
+      runtime.pendingScan = { discover, indexedFolder, indexedScope, sourceRoot }
+      requestImageIndexStop()
+    }
+    return
+  }
   const previous = readStatus()
-  if (!force && previous?.status === 'paused') return
+  if (!force && (previous?.status === 'paused' || previous?.status === 'stopped')) return
   if (!force && previous && previous.status !== 'scanning' && Date.now() - runtime.lastScanAt < SCAN_INTERVAL_MS) return
 
   runtime.pauseRequested = false
+  runtime.stopRequested = false
   runtime.lastScanAt = Date.now()
-  saveStatus(makeStatus('scanning', 0, 0, 0, undefined, { sandbox: 0, staged: 0, destination: 0 }))
+    const scannedScopes: IndexedImage['scope'][] = indexedScope === 'source' ? ['sandbox', 'staged'] : ['destination']
+  saveStatus(makeStatus('scanning', 0, 0, 0, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
   runtime.scanPromise = (async () => {
     try {
-      const files = await discover(() => runtime.pauseRequested)
-      upsertDiscoveredImages(files)
-      const discoveredCounts = {
-        sandbox: files.filter((image) => image.scope === 'sandbox').length,
-        staged: files.filter((image) => image.scope === 'staged').length,
-        destination: files.filter((image) => image.scope === 'destination').length,
+      const files = await discover(() => runtime.pauseRequested || runtime.stopRequested)
+      if (runtime.pauseRequested || runtime.stopRequested) {
+        const progress = getIndexCounts(scannedScopes, indexedFolder)
+        const status = runtime.stopRequested ? 'stopped' : 'paused'
+        saveStatus(makeStatus(status, progress.total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
+        return
       }
-      let progress = getIndexCounts()
-      saveStatus(makeStatus('scanning', files.length, progress.processed, progress.failed, undefined, discoveredCounts))
+      upsertDiscoveredImages(files, scannedScopes, indexedFolder)
+      let progress = getIndexCounts(scannedScopes, indexedFolder)
+      const total = files.length
+      saveStatus(makeStatus('scanning', total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
 
       while (true) {
-        if (runtime.pauseRequested) {
-          progress = getIndexCounts()
-          saveStatus(makeStatus('paused', files.length, progress.processed, progress.failed, undefined, discoveredCounts))
+        if (runtime.pauseRequested || runtime.stopRequested) {
+          progress = getIndexCounts(scannedScopes, indexedFolder)
+          const status = runtime.stopRequested ? 'stopped' : 'paused'
+          saveStatus(makeStatus(status, total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
           return
         }
-        const pending = getPendingImages(HASH_BATCH_SIZE)
+        const pending = getPendingImages(HASH_BATCH_SIZE, scannedScopes, indexedFolder)
         if (!pending.length) break
         const results = await runWithConcurrency(pending, HASH_CONCURRENCY, async (image) => {
           try {
@@ -431,29 +486,28 @@ export function startImageIndexScan(discover: (shouldPause: () => boolean) => Pr
           } catch {
             return { image, result: undefined }
           }
-        })
-        const updates = storeFingerprints(results)
-        progress = {
-          ...progress,
-          total: files.length,
-          processed: progress.processed + updates.completed,
-          failed: progress.failed + updates.failed,
-          scopeCounts: discoveredCounts,
-        }
-        saveStatus(makeStatus('scanning', files.length, progress.processed, progress.failed, undefined, discoveredCounts))
+        }, () => runtime.pauseRequested || runtime.stopRequested)
+        storeFingerprints(results)
+        progress = getIndexCounts(scannedScopes, indexedFolder)
+        saveStatus(makeStatus('scanning', total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
       }
 
-      progress = getIndexCounts()
-      saveStatus(makeStatus('ready', progress.total, progress.processed, progress.failed))
+      progress = getIndexCounts(scannedScopes, indexedFolder)
+      saveStatus(makeStatus('ready', progress.total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
+      if (sourceRoot) markSourceIndexScanComplete(sourceRoot)
     } catch (error) {
-      const counts = getIndexCounts()
+      const counts = getIndexCounts(scannedScopes, indexedFolder)
       const message = error instanceof Error ? error.message : 'The image index could not be updated'
-      saveStatus(makeStatus('error', counts.total, counts.processed, counts.failed, message))
+      saveStatus(makeStatus('error', counts.total, counts.processed, counts.failed, message, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
     }
   })().finally(() => {
     runtime.pauseRequested = false
+    runtime.stopRequested = false
     runtime.lastScanAt = Date.now()
     runtime.scanPromise = undefined
+    const pendingScan = runtime.pendingScan
+    runtime.pendingScan = undefined
+    if (pendingScan) startImageIndexScan(pendingScan.discover, pendingScan.indexedFolder, true, pendingScan.indexedScope, pendingScan.sourceRoot)
   })
 }
 
@@ -463,6 +517,11 @@ export function updateIndexedImagePath(sourcePath: string, destination: Discover
     UPDATE image_fingerprints SET path = ?, scope = ?, id = ?, name = ?, size = ?, mtime_ms = ?, ctime_ms = ?
     WHERE path = ?
   `).run(destination.path, destination.scope, destination.id, destination.name, destination.size, destination.mtimeMs, destination.ctimeMs, sourcePath)
+}
+
+export function restoreStagedImagesToSource() {
+  const database = getDatabase()
+  database.prepare("UPDATE image_fingerprints SET scope = 'sandbox' WHERE scope = 'staged'").run()
 }
 
 export function removeIndexedImagePath(filePath: string) {
