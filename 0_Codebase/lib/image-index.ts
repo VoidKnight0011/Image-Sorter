@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, createReadStream, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -30,6 +30,7 @@ export type IndexStatus = {
   error?: string
   indexedFolder?: string
   indexedScope?: 'source' | 'destination'
+  finalizing?: boolean
 }
 
 export type IndexedDuplicatePair = { current: IndexedImage; match: IndexedImage; distance: number }
@@ -46,6 +47,7 @@ type ScanRequest = {
   indexedFolder: string
   indexedScope: NonNullable<IndexStatus['indexedScope']>
   sourceRoot: string
+  afterComplete?: (files: DiscoveredImage[]) => Promise<void> | void
 }
 type IndexRuntime = { database?: DatabaseSync; scanPromise?: Promise<void>; pendingScan?: ScanRequest; lastScanAt: number; pauseRequested: boolean; stopRequested: boolean }
 type GlobalWithImageIndex = typeof globalThis & { __imageSorterIndexRuntime?: IndexRuntime }
@@ -438,12 +440,12 @@ async function runWithConcurrency<T, R>(items: T[], concurrency: number, task: (
   return results
 }
 
-export function startImageIndexScan(discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>, indexedFolder: string, force = false, indexedScope: NonNullable<IndexStatus['indexedScope']> = 'destination', sourceRoot = '') {
+export function startImageIndexScan(discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>, indexedFolder: string, force = false, indexedScope: NonNullable<IndexStatus['indexedScope']> = 'destination', sourceRoot = '', afterComplete?: (files: DiscoveredImage[]) => Promise<void> | void) {
   const runtime = getRuntime()
   if (runtime.scanPromise) {
     const current = readStatus()
     if (indexedScope === 'destination' && current?.indexedScope === 'source' && !runtime.pendingScan) {
-      runtime.pendingScan = { discover, indexedFolder, indexedScope, sourceRoot }
+      runtime.pendingScan = { discover, indexedFolder, indexedScope, sourceRoot, afterComplete }
       requestImageIndexStop()
     }
     return
@@ -493,6 +495,11 @@ export function startImageIndexScan(discover: (shouldPause: () => boolean) => Pr
       }
 
       progress = getIndexCounts(scannedScopes, indexedFolder)
+      if (afterComplete) {
+        saveStatus({ ...makeStatus('scanning', progress.total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope), finalizing: true })
+        await afterComplete(files)
+        progress = getIndexCounts(scannedScopes, indexedFolder)
+      }
       saveStatus(makeStatus('ready', progress.total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
       if (sourceRoot) markSourceIndexScanComplete(sourceRoot)
     } catch (error) {
@@ -507,7 +514,7 @@ export function startImageIndexScan(discover: (shouldPause: () => boolean) => Pr
     runtime.scanPromise = undefined
     const pendingScan = runtime.pendingScan
     runtime.pendingScan = undefined
-    if (pendingScan) startImageIndexScan(pendingScan.discover, pendingScan.indexedFolder, true, pendingScan.indexedScope, pendingScan.sourceRoot)
+    if (pendingScan) startImageIndexScan(pendingScan.discover, pendingScan.indexedFolder, true, pendingScan.indexedScope, pendingScan.sourceRoot, pendingScan.afterComplete)
   })
 }
 
@@ -517,6 +524,27 @@ export function updateIndexedImagePath(sourcePath: string, destination: Discover
     UPDATE image_fingerprints SET path = ?, scope = ?, id = ?, name = ?, size = ?, mtime_ms = ?, ctime_ms = ?
     WHERE path = ?
   `).run(destination.path, destination.scope, destination.id, destination.name, destination.size, destination.mtimeMs, destination.ctimeMs, sourcePath)
+}
+
+export function updateIndexedImagePaths(updates: { sourcePath: string; destination: DiscoveredImage }[]) {
+  if (!updates.length) return
+  const database = getDatabase()
+  const stagePath = database.prepare('UPDATE image_fingerprints SET path = ? WHERE path = ?')
+  const updatePath = database.prepare(`
+    UPDATE image_fingerprints SET path = ?, scope = ?, id = ?, name = ?, size = ?, mtime_ms = ?, ctime_ms = ?
+    WHERE path = ?
+  `)
+
+  runTransaction(database, () => {
+    const staged = updates.map(({ sourcePath, destination }) => {
+      const temporaryPath = `${sourcePath}.image-sorter-${randomUUID()}`
+      stagePath.run(temporaryPath, sourcePath)
+      return { temporaryPath, destination }
+    })
+    for (const { temporaryPath, destination } of staged) {
+      updatePath.run(destination.path, destination.scope, destination.id, destination.name, destination.size, destination.mtimeMs, destination.ctimeMs, temporaryPath)
+    }
+  })
 }
 
 export function restoreStagedImagesToSource() {

@@ -21,7 +21,7 @@ export async function POST(request: Request) {
       if (!status.indexedFolder) return NextResponse.json({ error: 'Choose a folder before scanning' }, { status: 400 })
       if (status.indexedScope === 'destination') {
         await resolveFolderWithin('destination', status.indexedFolder)
-        discoverAndIndexSelectedDestinationFolder(status.indexedFolder, true)
+        discoverAndIndexSelectedDestinationFolder(status.indexedFolder, true, true)
       } else if (status.indexedScope === 'source' && status.indexedFolder !== '.') {
         await resolveFolderWithin('sandbox', status.indexedFolder)
         discoverAndIndexSelectedSourceFolder(status.indexedFolder, true)
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
       if (typeof body.folder !== 'string') return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
       await resolveFolderWithin('destination', body.folder)
       if (!prepareImageIndexScan(body.folder, 'destination')) return NextResponse.json({ error: 'The image index is already being built' }, { status: 409 })
-      discoverAndIndexSelectedDestinationFolder(body.folder, true)
+      discoverAndIndexSelectedDestinationFolder(body.folder, true, true)
       return NextResponse.json(getImageIndexStatus(), { status: 202 })
     }
     if (body?.action !== 'rebuild') return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     if (!indexedFolder) return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
     await resolveFolderWithin('destination', indexedFolder)
     if (!clearImageIndexForRebuild(indexedFolder, 'destination')) return NextResponse.json({ error: 'The image index is already being built' }, { status: 409 })
-    discoverAndIndexSelectedDestinationFolder(indexedFolder, true)
+    discoverAndIndexSelectedDestinationFolder(indexedFolder, true, true)
     return NextResponse.json(getImageIndexStatus(), { status: 202 })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Could not scan the selected destination folder'

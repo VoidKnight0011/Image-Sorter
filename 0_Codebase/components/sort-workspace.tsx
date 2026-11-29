@@ -94,7 +94,7 @@ export function SortWorkspace({ images, folders, sourceCount, sourceFolderName, 
         {visibleImages.map((image) => {
           const selected = selectedImages.has(image.id)
           return <article key={image.id} className={`relative min-h-0 min-w-0 overflow-hidden rounded-md border bg-black/20 ${selected ? 'border-[#56c28c] ring-2 ring-[#56c28c]' : 'border-white/10 opacity-90'}`}>
-            <button type="button" aria-label={`Select ${image.name}`} aria-pressed={selected} onClick={() => { onToggleImage(image.id); folderSearchRef.current?.focus() }} className="absolute inset-0 size-full">
+            <button type="button" aria-label={`Select ${image.name}`} aria-pressed={selected} onClick={() => { onToggleImage(image.id); folderSearchRef.current?.focus(); folderSearchRef.current?.select() }} className="absolute inset-0 size-full">
               <img src={image.url} alt={image.name} loading="lazy" onError={onImageMissing} className="size-full object-contain" />
             </button>
             <button type="button" aria-label={`Delete ${image.name}`} onClick={() => onDeleteImage(image)} className="absolute right-1.5 top-1.5 z-10 rounded-md border border-[#e06a5f]/60 bg-[#071110]/85 p-1.5 text-[#f28b80] hover:bg-[#e06a5f]/20"><Trash2 size={13} /></button>

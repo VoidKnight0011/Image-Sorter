@@ -48,7 +48,7 @@ export function DuplicateFolderPicker({ open, destinationFolderName, folders, se
         <div className="rounded-lg border border-[#e5b84b]/20 bg-[#e5b84b]/10 p-2 text-[#e5b84b]"><FolderOpen size={18} aria-hidden="true" /></div>
         <div>
           <h2 id="duplicate-folder-title" className="text-base font-semibold">Choose a destination folder</h2>
-          <p className="mt-1 max-w-lg text-xs leading-5 text-white/50">Duplicates checks only this folder and its subfolders in 2_Destination, then shows files that share an exact SHA-256 hash.</p>
+          <p className="mt-1 max-w-lg text-xs leading-5 text-white/50">Duplicates checks this folder and its subfolders in 2_Destination for exact SHA-256 matches. After scanning, supported images are renumbered in natural filename order within each folder as Folder_1, Folder_2, and so on; extensions are preserved.</p>
         </div>
       </div>
       <button type="button" onClick={onClose} aria-label="Close folder selection" className="rounded-md p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"><X size={16} /></button>

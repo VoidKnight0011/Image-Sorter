@@ -12,6 +12,7 @@ import {
   listFailedIndexedImages,
   removeIndexedImagePath,
   restoreStagedImagesToSource,
+  updateIndexedImagePaths,
   requestImageIndexPause,
   requestImageIndexStop,
   startImageIndexScan,
@@ -274,8 +275,82 @@ export function discoverAndIndexSelectedSourceFolder(indexedFolder: string, forc
   startImageIndexScan((shouldPause) => listDiscoveredImages('sandbox', shouldPause, indexedFolder), indexedFolder, force, 'source')
 }
 
-export function discoverAndIndexSelectedDestinationFolder(indexedFolder: string, force = false) {
-  startImageIndexScan((shouldPause) => listDiscoveredImages('destination', shouldPause, indexedFolder), indexedFolder, force, 'destination')
+export async function normalizeDestinationImageNames(indexedFolder: string) {
+  const { root, path: scanRoot } = await resolveFolderWithin('destination', indexedFolder)
+  const files = await walkImages(scanRoot)
+  const groups = new Map<string, string[]>()
+  for (const file of files) {
+    if (!isInside(root, file)) throw new Error('An image was outside the selected destination folder')
+    const directory = path.dirname(file)
+    const group = groups.get(directory) ?? []
+    group.push(file)
+    groups.set(directory, group)
+  }
+
+  const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
+  const moves: { source: string; destination: string; temporary: string }[] = []
+  for (const [directory, group] of groups) {
+    const folderName = path.basename(directory)
+    const existingNames = await fs.readdir(directory)
+    const sourceNames = new Set(group.map((file) => path.basename(file)))
+    const targets = new Set<string>()
+    const sorted = group.sort((left, right) => collator.compare(path.basename(left), path.basename(right)) || path.basename(left).localeCompare(path.basename(right)) || left.localeCompare(right))
+
+    sorted.forEach((source, index) => {
+      const filename = `${folderName}_${index + 1}${path.extname(source)}`
+      const foldedFilename = filename.toLowerCase()
+      if (targets.has(foldedFilename)) throw new Error(`The ${folderName} folder has image filenames that cannot be numbered safely`)
+      targets.add(foldedFilename)
+      const conflictingName = existingNames.find((name) => name.toLowerCase() === foldedFilename && !sourceNames.has(name))
+      if (conflictingName) throw new Error(`Cannot renumber images because ${conflictingName} already exists in ${folderName}`)
+
+      const destination = path.join(directory, filename)
+      if (!isInside(root, destination)) throw new Error('A renamed image would be outside the selected destination folder')
+      if (source !== destination) moves.push({ source, destination, temporary: path.join(directory, `.image-sorter-renumber-${randomUUID()}${path.extname(source)}`) })
+    })
+  }
+
+  if (!moves.length) return 0
+
+  const staged: typeof moves = []
+  const completed: typeof moves = []
+  try {
+    for (const move of moves) {
+      await fs.rename(move.source, move.temporary)
+      staged.push(move)
+    }
+    for (const move of moves) {
+      await fs.rename(move.temporary, move.destination)
+      completed.push(move)
+    }
+
+    const updates = await Promise.all(completed.map(async ({ source, destination }) => {
+      const info = await fs.stat(destination)
+      return {
+        sourcePath: source,
+        destination: {
+          path: destination,
+          scope: 'destination' as const,
+          id: path.relative(root, destination).split(path.sep).join('/'),
+          name: path.basename(destination),
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          ctimeMs: info.ctimeMs,
+        },
+      }
+    }))
+    updateIndexedImagePaths(updates)
+    return completed.length
+  } catch (error) {
+    for (const move of [...completed].reverse()) await fs.rename(move.destination, move.temporary).catch(() => undefined)
+    for (const move of [...staged].reverse()) await fs.rename(move.temporary, move.source).catch(() => undefined)
+    throw error
+  }
+}
+
+export function discoverAndIndexSelectedDestinationFolder(indexedFolder: string, force = false, renumberAfterScan = false) {
+  const afterComplete = renumberAfterScan ? async () => { await normalizeDestinationImageNames(indexedFolder) } : undefined
+  startImageIndexScan((shouldPause) => listDiscoveredImages('destination', shouldPause, indexedFolder), indexedFolder, force, 'destination', '', afterComplete)
 }
 
 export function ensureSourceIndexScan() {
