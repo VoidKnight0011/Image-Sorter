@@ -5,3 +5,6 @@
 # Keep
 !/1_Source/.gitkeep
 !/2_Destination/.gitkeep
+0_Codebase/tsconfig.tsbuildinfo
+
+0_Codebase/tsconfig.tsbuildinfo
