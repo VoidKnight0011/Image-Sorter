@@ -98,7 +98,11 @@ export default function Page() {
       setSelectedImages(new Set())
       setConfirmDelete(null)
       setConfirmDeleteFolder(null)
-      await Promise.all([mutate(), mutateIndex()])
+      if (body.action === 'move' && Array.isArray(body.ids)) {
+        const movedIds = new Set(body.ids.filter((id): id is string => typeof id === 'string'))
+        await mutate((current) => current ? { ...current, sortImages: current.sortImages.filter((image) => !movedIds.has(image.id)) } : current, { revalidate: false })
+      }
+      void Promise.allSettled([mutate(), mutateIndex()])
       return true
     } catch (caught) {
       setActionError(caught instanceof Error ? caught.message : 'File operation failed')
