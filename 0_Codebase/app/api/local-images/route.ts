@@ -5,7 +5,7 @@ import {
   getImageIndexStatus,
   ensureSourceIndexScan,
   listFailedIndexedImages,
-  getAvailableIndexedImages,
+  getSortImages,
   getSourceFolderName,
   getDestinationFolderName,
   readDuplicateHistory,
@@ -17,13 +17,15 @@ export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
   try {
-    const mode = new URL(request.url).searchParams.get('mode')
-    const duplicatesMode = mode === 'duplicates'
+    const searchParams = new URL(request.url).searchParams
+    const duplicatesMode = searchParams.get('mode') === 'duplicates'
+    const sortScope = searchParams.get('scope') === 'destination' ? 'destination' : 'sandbox'
+    const sortFolder = searchParams.get('folder') || '.'
     await validateImageFolders()
     if (!duplicatesMode) ensureSourceIndexScan()
 
-    const [sandbox, folderOverview, historyKeys] = await Promise.all([
-      duplicatesMode ? Promise.resolve([]) : getAvailableIndexedImages('sandbox'),
+    const [sortImages, folderOverview, historyKeys] = await Promise.all([
+      duplicatesMode ? Promise.resolve([]) : getSortImages(sortScope, sortFolder),
       getFolderOverview(),
       readDuplicateHistory(),
     ])
@@ -35,7 +37,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       ready: true,
-      sandbox,
+      sortImages,
       counts,
       folders,
       sourceFolders: folderOverview.sourceFolders,

@@ -203,6 +203,12 @@ export async function getAvailableIndexedImages(scope: ImageScope, limit?: numbe
   return getIndexedImages(scope, limit)
 }
 
+export async function getSortImages(scope: 'sandbox' | 'destination', folder: string) {
+  const images = await listDiscoveredImages(scope, () => false, folder)
+  images.sort((left, right) => left.mtimeMs - right.mtimeMs || left.name.localeCompare(right.name, undefined, { sensitivity: 'base' }))
+  return images.map(toLocalImage)
+}
+
 export { clearImageIndexForRebuild, countIndexedImages, getImageIndexStatus, listFailedIndexedImages, prepareImageIndexScan, requestImageIndexPause, requestImageIndexStop, startImageIndexScan } from './image-index'
 
 export async function findNextDuplicatePair(indexedFolder = '.'): Promise<DuplicatePair | undefined> {
@@ -467,6 +473,7 @@ export async function moveImages(scope: ImageScope, ids: string[], targetScope: 
     }))
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
+    await updateDuplicateHistoryPaths(new Map(ids.map((id, index) => [id, targets[index].targetId])), scope, targetScope)
   } catch (error) {
     await Promise.all(completed.map(({ source, destination }) => fs.rename(destination, source).catch(() => undefined)))
     throw error
@@ -573,17 +580,19 @@ export async function renumberSourceFolderImages(indexedFolder: string) {
   return { renamed: targets.length }
 }
 
-async function updateDuplicateHistoryPaths(replacements: Map<string, string>) {
+async function updateDuplicateHistoryPaths(replacements: Map<string, string>, fromScope: ImageScope = 'sandbox', toScope: ImageScope = fromScope) {
   if (!replacements.size) return
   const history = await readDuplicateHistory()
+  const fromPrefix = `${fromScope}:`
+  const toPrefix = `${toScope}:`
   let changed = false
   const keys = history.map((key) => {
-    if (!key.startsWith('sandbox:')) return key
-    const id = key.slice('sandbox:'.length)
+    if (!key.startsWith(fromPrefix)) return key
+    const id = key.slice(fromPrefix.length)
     const replacement = replacements.get(id)
     if (!replacement) return key
     changed = true
-    return `sandbox:${replacement}`
+    return `${toPrefix}${replacement}`
   })
   if (!changed) return
   await fs.mkdir(path.dirname(historyPath()), { recursive: true })

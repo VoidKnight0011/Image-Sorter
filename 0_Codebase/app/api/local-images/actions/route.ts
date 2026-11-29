@@ -8,7 +8,7 @@ const isSafeId = (id: unknown): id is string => typeof id === 'string' && id.len
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json() as { action?: string; scope?: ImageScope; id?: string; ids?: string[]; folder?: string; name?: string }
+    const body = await request.json() as { action?: string; scope?: ImageScope; sourceScope?: ImageScope; id?: string; ids?: string[]; folder?: string; name?: string }
     if (body.action === 'create-folder') {
       const name = body.name?.trim()
       if (!name || name.length > 80 || name === '.' || name === '..' || /[\\/\0]/.test(name)) return NextResponse.json({ error: 'Enter a valid folder name' }, { status: 400 })
@@ -34,9 +34,11 @@ export async function POST(request: NextRequest) {
     }
     if (body.action === 'move') {
       const ids = Array.isArray(body.ids) ? [...new Set(body.ids)] : []
+      const sourceScope = body.sourceScope === undefined ? 'sandbox' : body.sourceScope
+      if (!['sandbox', 'destination'].includes(sourceScope as string)) return NextResponse.json({ error: 'Choose a valid source folder' }, { status: 400 })
       if (!ids.length || ids.length > 100 || ids.some((id) => !isSafeId(id))) return NextResponse.json({ error: 'Select between 1 and 100 images' }, { status: 400 })
       if (typeof body.folder !== 'string') return NextResponse.json({ error: 'Choose a destination folder' }, { status: 400 })
-      const moved = await moveImages('sandbox', ids, 'destination', body.folder || '')
+      const moved = await moveImages(sourceScope as 'sandbox' | 'destination', ids, 'destination', body.folder || '')
       return NextResponse.json({ ok: true, moved: moved.length })
     }
     return NextResponse.json({ error: 'Unknown operation' }, { status: 400 })

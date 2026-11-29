@@ -1,17 +1,21 @@
 'use client'
 
 import { useMemo, useRef, useState, type FormEvent } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, FolderPlus, Search, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, FolderOpen, FolderPlus, Search, Trash2, X } from 'lucide-react'
 
-type SortImage = { id: string; name: string; url: string }
+type SortImage = { id: string; name: string; scope: 'sandbox' | 'destination'; url: string; size: number; modifiedAt: string; historyKey: string }
 export type FolderNode = { name: string; path: string; children: FolderNode[] }
+
+const IMAGES_PER_PAGE = 9
 
 type SortWorkspaceProps = {
   images: SortImage[]
   folders: string[]
   sourceCount: number
-  sourceFolderName: string
+  sourceLocationName: string
   destinationFolderName: string
+  onChooseSourceFolder: () => void
+  moveDisabled: boolean
   folder: string
   setFolder: (folder: string) => void
   selectedImages: Set<string>
@@ -58,16 +62,16 @@ export function makeFolderTree(paths: string[]): FolderNode[] {
   return roots
 }
 
-export function SortWorkspace({ images, folders, sourceCount, sourceFolderName, destinationFolderName, folder, setFolder, selectedImages, busy, onToggleImage, onImageMissing, onDeleteImage, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
+export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onImageMissing, onDeleteImage, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [folderName, setFolderName] = useState('')
   const [folderSearch, setFolderSearch] = useState('')
   const folderSearchRef = useRef<HTMLInputElement>(null)
   const [sourcePage, setSourcePage] = useState(0)
-  const pageCount = Math.max(1, Math.ceil(images.length / 6))
+  const pageCount = Math.max(1, Math.ceil(images.length / IMAGES_PER_PAGE))
   const currentPage = Math.min(sourcePage, pageCount - 1)
-  const visibleImages = images.slice(currentPage * 6, currentPage * 6 + 6)
+  const visibleImages = images.slice(currentPage * IMAGES_PER_PAGE, currentPage * IMAGES_PER_PAGE + IMAGES_PER_PAGE)
   const tree = useMemo(() => makeFolderTree(folders), [folders])
   const folderFilter = useMemo(() => filterFolderTree(tree, folderSearch), [tree, folderSearch])
 
@@ -83,14 +87,15 @@ export function SortWorkspace({ images, folders, sourceCount, sourceFolderName, 
   return <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(18rem,0.9fr)_minmax(18rem,1fr)] gap-3 overflow-y-auto sm:grid-cols-[minmax(0,1.04fr)_minmax(0,1fr)] sm:grid-rows-1 sm:overflow-hidden">
     <section aria-label="Source images to sort" className="flex min-h-0 flex-col rounded-lg border border-white/10 bg-[#091513] p-2">
       <header className="mb-2 flex shrink-0 items-center justify-between gap-2 px-1">
-        <p className="text-xs font-medium text-white/65">Images in {sourceFolderName} <span className="ml-1 font-mono text-white/40">{sourceCount.toLocaleString()}</span></p>
-        {images.length > 6 && <div className="flex items-center gap-1">
+        <p className="min-w-0 truncate text-xs font-medium text-white/65">Images in <span className="text-white/85">{sourceLocationName}</span> <span className="ml-1 font-mono text-white/40">{sourceCount.toLocaleString()}</span></p>
+        <button type="button" onClick={onChooseSourceFolder} aria-label={`Choose folder to sort; currently ${sourceLocationName}`} title="Choose folder to sort" className="shrink-0 rounded-md border border-white/10 p-1.5 text-white/60 transition hover:border-[#e5b84b]/40 hover:text-[#e5b84b]"><FolderOpen size={14} aria-hidden="true" /></button>
+        {images.length > IMAGES_PER_PAGE && <div className="flex items-center gap-1">
           <span className="mr-1 text-[10px] text-white/40">{currentPage + 1} / {pageCount}</span>
-          <button type="button" aria-label="Show previous six images" disabled={currentPage === 0} onClick={() => setSourcePage(Math.max(0, currentPage - 1))} className="rounded border border-white/10 p-1 text-white/65 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35"><ChevronLeft size={14} /></button>
-          <button type="button" aria-label="Show next six images" disabled={currentPage >= pageCount - 1} onClick={() => setSourcePage(Math.min(pageCount - 1, currentPage + 1))} className="rounded border border-white/10 p-1 text-white/65 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35"><ChevronRight size={14} /></button>
+          <button type="button" aria-label="Show previous nine images" disabled={currentPage === 0} onClick={() => setSourcePage(Math.max(0, currentPage - 1))} className="rounded border border-white/10 p-1 text-white/65 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35"><ChevronLeft size={14} /></button>
+          <button type="button" aria-label="Show next nine images" disabled={currentPage >= pageCount - 1} onClick={() => setSourcePage(Math.min(pageCount - 1, currentPage + 1))} className="rounded border border-white/10 p-1 text-white/65 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-35"><ChevronRight size={14} /></button>
         </div>}
       </header>
-      {images.length ? <div className="grid min-h-0 flex-1 grid-cols-2 grid-rows-3 gap-2 overflow-hidden">
+      {images.length ? <div className="grid min-h-0 flex-1 grid-cols-3 grid-rows-3 gap-2 overflow-hidden">
         {visibleImages.map((image) => {
           const selected = selectedImages.has(image.id)
           return <article key={image.id} className={`relative min-h-0 min-w-0 overflow-hidden rounded-md border bg-black/20 ${selected ? 'border-[#56c28c] ring-2 ring-[#56c28c]' : 'border-white/10 opacity-90'}`}>
@@ -101,7 +106,7 @@ export function SortWorkspace({ images, folders, sourceCount, sourceFolderName, 
             {selected && <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 rounded bg-[#56c28c] px-2 py-1 text-[10px] font-semibold text-[#071110]">Selected</span>}
           </article>
         })}
-      </div> : <div className="flex min-h-0 flex-1 flex-col items-center justify-center rounded-md border border-dashed border-white/15 px-4 text-center"><p className="text-sm font-semibold text-white/80">No source images indexed yet</p><p className="mt-1 text-xs text-white/45">Images and GIFs from all subfolders in {sourceFolderName} appear here after discovery.</p></div>}
+      </div> : <div className="flex min-h-0 flex-1 flex-col items-center justify-center rounded-md border border-dashed border-white/15 px-4 text-center"><p className="text-sm font-semibold text-white/80">No images in this folder</p><p className="mt-1 text-xs text-white/45">Images and GIFs from this folder and its subfolders appear here.</p></div>}
     </section>
 
     <section aria-label="Destination folders" className="flex min-h-0 flex-col rounded-lg border border-white/10 bg-[#091513] p-2">
@@ -127,7 +132,7 @@ export function SortWorkspace({ images, folders, sourceCount, sourceFolderName, 
         <button type="button" onClick={() => setCreatingFolder(true)} className="flex items-center justify-center gap-2 rounded-md border border-dashed border-white/15 px-3 py-2.5 text-xs text-white/45 hover:border-[#e5b84b]/50 hover:text-[#e5b84b]"><FolderPlus size={14} /> Create folder</button>
         <button type="button" disabled={!folder || busy} onClick={() => onDeleteFolder(folder)} className="flex items-center justify-center gap-2 rounded-md border border-[#e06a5f]/35 px-3 py-2.5 text-xs text-[#f28b80] hover:bg-[#e06a5f]/10 disabled:cursor-not-allowed disabled:opacity-35"><Trash2 size={13} /> Delete folder</button>
       </div>}
-      <button type="button" disabled={!selectedImages.size || busy || sourceCount === 0} onClick={() => void onMove([...selectedImages], folder)} className="mt-2 w-full shrink-0 rounded-md bg-[#3d71e8] px-8 py-2.5 text-sm font-semibold text-white transition hover:bg-[#5684ed] disabled:cursor-not-allowed disabled:opacity-40">{busy ? 'Moving…' : selectedImages.size ? `Move ${selectedImages.size} selected` : 'Select images to move'}</button>
+      <button type="button" disabled={!selectedImages.size || busy || sourceCount === 0 || moveDisabled} onClick={() => void onMove([...selectedImages], folder)} className="mt-2 w-full shrink-0 rounded-md bg-[#3d71e8] px-8 py-2.5 text-sm font-semibold text-white transition hover:bg-[#5684ed] disabled:cursor-not-allowed disabled:opacity-40">{busy ? 'Moving…' : moveDisabled ? 'Choose another destination folder' : selectedImages.size ? `Move ${selectedImages.size} selected` : 'Select images to move'}</button>
     </section>
   </div>
 }

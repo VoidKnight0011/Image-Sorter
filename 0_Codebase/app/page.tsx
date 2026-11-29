@@ -5,12 +5,14 @@ import useSWR from 'swr'
 import { Check, Copy, ListFilter, LoaderCircle, Pause, Play, RefreshCw, Trash2, X } from 'lucide-react'
 import { DuplicateFolderPicker } from '@/components/duplicate-folder-picker'
 import { SortWorkspace } from '@/components/sort-workspace'
+import { SortFolderPicker } from '@/components/sort-folder-picker'
 
 type ImageScope = 'sandbox' | 'destination'
+type SortScope = 'sandbox' | 'destination'
 type LocalImage = { id: string; name: string; scope: ImageScope; url: string; size: number; modifiedAt: string; historyKey: string }
 type DuplicatePair = { current: LocalImage; match: LocalImage; distance: number }
 type IndexStatus = { status: 'scanning' | 'paused' | 'stopped' | 'ready' | 'error'; processed: number; total: number; failed: number; percent: number; scopeCounts: { sandbox: number; staged: number; destination: number }; indexedFolder?: string; indexedScope?: 'source' | 'destination'; pauseRequested?: boolean; stopRequested?: boolean; finalizing?: boolean; error?: string }
-type ImageData = { ready: boolean; error?: string; sandbox: LocalImage[]; counts: { sandbox: number; destination: number }; folders: string[]; sourceFolders: string[]; destinationFolders: string[]; historyKeys: string[]; unreadableImages: { path: string; scope: ImageScope; id: string; name: string }[]; duplicatePairs: DuplicatePair[]; index: IndexStatus; sourceFolder?: string; destinationFolder?: string }
+type ImageData = { ready: boolean; error?: string; sortImages: LocalImage[]; counts: { sandbox: number; destination: number }; folders: string[]; sourceFolders: string[]; destinationFolders: string[]; historyKeys: string[]; unreadableImages: { path: string; scope: ImageScope; id: string; name: string }[]; duplicatePairs: DuplicatePair[]; index: IndexStatus; sourceFolder?: string; destinationFolder?: string }
 
 const fetcher = async (url: string): Promise<ImageData> => {
   const response = await fetch(url, { cache: 'no-store' })
@@ -28,8 +30,13 @@ const statusFetcher = async (url: string): Promise<IndexStatus> => {
 
 export default function Page() {
   const [mode, setMode] = useState<'duplicates' | 'sort'>('sort')
+  const [sortLocation, setSortLocation] = useState<{ scope: SortScope; folder: string }>({ scope: 'sandbox', folder: '.' })
+  const [showSortFolderPicker, setShowSortFolderPicker] = useState(false)
   const indexScanActive = useRef(false)
-  const { data, error, isLoading, mutate } = useSWR<ImageData>(`/api/local-images?mode=${mode}`, fetcher, { refreshInterval: 15000, revalidateOnFocus: true })
+  const imageQuery = mode === 'duplicates'
+    ? `/api/local-images?mode=${mode}`
+    : `/api/local-images?mode=${mode}&scope=${sortLocation.scope}&folder=${encodeURIComponent(sortLocation.folder)}`
+  const { data, error, isLoading, mutate } = useSWR<ImageData>(imageQuery, fetcher, { refreshInterval: 15000, revalidateOnFocus: true })
   const { data: liveIndex, mutate: mutateIndex } = useSWR<IndexStatus>('/api/local-images/index', statusFetcher, {
     refreshInterval: (latestStatus) => latestStatus?.status === 'scanning' ? 1500 : 5000,
     revalidateOnFocus: true,
@@ -71,9 +78,15 @@ export default function Page() {
   const duplicatePair = selectedIndexStatus?.status === 'ready' && duplicateDataMatchesSelection ? data?.duplicatePairs?.[0] : undefined
   const nextDuplicate = duplicatePair?.current
   const duplicateMatch = duplicatePair?.match
-  const currentSortImages = data?.sandbox ?? []
+  const currentSortImages = data?.sortImages ?? []
   const sourceFolderName = data?.sourceFolder ?? '1_Source'
   const destinationFolderName = data?.destinationFolder ?? '2_Destination'
+  const sortRootName = sortLocation.scope === 'sandbox' ? sourceFolderName : destinationFolderName
+  const sortLocationName = sortLocation.folder === '.' ? sortRootName : `${sortRootName}/${sortLocation.folder}`
+  const deleteFolderPath = confirmDelete?.image.id.split('/').slice(0, -1).join('/')
+  const deleteLocationName = confirmDelete
+    ? `${confirmDelete.scope === 'destination' ? destinationFolderName : sourceFolderName}${deleteFolderPath ? `/${deleteFolderPath}` : ''}`
+    : ''
 
   async function operate(body: Record<string, unknown>) {
     setBusy(true)
@@ -184,11 +197,11 @@ export default function Page() {
     <main className="h-screen overflow-hidden bg-[#071110] text-[#f7f4e9] selection:bg-[#e5b84b] selection:text-[#071110]">
       <div className="mx-auto flex h-full max-w-[1500px] flex-col px-4 py-4 sm:px-5 lg:px-8 lg:py-6">
         <header className="mb-3 grid shrink-0 grid-cols-2 items-center gap-1 rounded-xl border border-white/10 bg-[#10201d] p-1.5" aria-label="Workspace controls">
-          <button type="button" onClick={() => setMode('sort')} aria-pressed={mode === 'sort'} className={`flex min-w-0 items-center justify-center gap-2 rounded-lg px-2 py-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${mode === 'sort' ? 'bg-[#3d71e8] text-white' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}><ListFilter size={15} aria-hidden="true" /><span>Sort</span><span className="rounded bg-black/15 px-1.5 py-0.5 font-mono text-[10px]">{data?.counts?.sandbox ?? 0}</span></button>
+          <button type="button" onClick={() => setMode('sort')} aria-pressed={mode === 'sort'} className={`flex min-w-0 items-center justify-center gap-2 rounded-lg px-2 py-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${mode === 'sort' ? 'bg-[#3d71e8] text-white' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}><ListFilter size={15} aria-hidden="true" /><span>Sort</span><span className="rounded bg-black/15 px-1.5 py-0.5 font-mono text-[10px]">{mode === 'sort' ? currentSortImages.length : (data?.counts?.sandbox ?? 0)}</span></button>
           <button type="button" onClick={() => { setMode('duplicates'); if (selectedDuplicateFolder === null) { if (indexStatus?.indexedScope === 'destination' && indexStatus.indexedFolder) setSelectedDuplicateFolder(indexStatus.indexedFolder); else setShowFolderPicker(true) } }} aria-pressed={mode === 'duplicates'} className={`flex min-w-0 items-center justify-center gap-2 rounded-lg px-2 py-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${mode === 'duplicates' ? 'bg-[#e5b84b] text-[#071110]' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}><Copy size={15} aria-hidden="true" /><span>Duplicates</span><span className="rounded bg-black/15 px-1.5 py-0.5 font-mono text-[10px]">{selectedIndexStatus?.total.toLocaleString() ?? 0}</span></button>
         </header>
 
-        {mode === 'sort' && selectedDuplicateFolder === null && indexStatus?.indexedScope === 'source' && indexStatus.indexedFolder === '.' && ['scanning', 'paused', 'stopped'].includes(indexStatus.status) && <IndexProgress index={indexStatus} folderRoot={sourceFolderName} controlAction={indexControlAction} onPause={() => void controlIndex('pause')} onResume={() => void controlIndex('resume')} onStop={() => void controlIndex('stop')} />}
+        {mode === 'sort' && sortLocation.scope === 'sandbox' && indexStatus?.indexedScope === 'source' && indexStatus.indexedFolder === sortLocation.folder && ['scanning', 'paused', 'stopped'].includes(indexStatus.status) && <IndexProgress index={indexStatus} folderRoot={sourceFolderName} controlAction={indexControlAction} onPause={() => void controlIndex('pause')} onResume={() => void controlIndex('resume')} onStop={() => void controlIndex('stop')} />}
         {mode === 'duplicates' && selectedIndexStatus && ['scanning', 'paused', 'stopped'].includes(selectedIndexStatus.status) && <IndexProgress index={selectedIndexStatus} folderRoot={destinationFolderName} controlAction={indexControlAction} onPause={() => void controlIndex('pause')} onResume={() => void controlIndex('resume')} onStop={() => void controlIndex('stop')} />}
         {mode === 'duplicates' && selectedIndexStatus?.status === 'error' && <div role="alert" className="mb-2 flex shrink-0 items-center justify-between gap-3 rounded-md border border-[#e06a5f]/40 bg-[#e06a5f]/10 px-3 py-2 text-xs text-[#f28b80]"><span>The SHA-256 index for this folder could not be built: {selectedIndexStatus.error || 'unknown error'}.</span><button type="button" onClick={() => setConfirmRebuild(true)} disabled={rebuilding} title="Retry selected folder scan" aria-label="Retry selected folder scan" className="flex shrink-0 items-center gap-2 rounded-md border border-white/20 bg-[#f7f4e9] px-2.5 py-1.5 font-medium text-[#071110] hover:bg-white disabled:opacity-50"><RefreshCw size={13} /> Retry</button></div>}
         {mode === 'duplicates' && selectedIndexStatus?.status === 'ready' && selectedIndexStatus.failed > 0 && <div className="mb-2 flex shrink-0 items-start gap-2 rounded-md border border-[#e5b84b]/20 bg-[#e5b84b]/5 px-3 py-2 text-xs text-[#f1ce68]"><details className="min-w-0 flex-1"><summary className="cursor-pointer">{selectedIndexStatus.failed} unreadable image{selectedIndexStatus.failed === 1 ? '' : 's'} could not be indexed and were skipped — show files</summary><ul className="mt-2 max-h-28 space-y-1 overflow-y-auto text-white/65">{(data?.unreadableImages ?? []).map((image) => <li key={image.path} className="break-all"><span className="text-[#f1ce68]">{image.scope}</span> · {image.path}</li>)}</ul></details><button type="button" onClick={() => setConfirmRebuild(true)} disabled={rebuilding} title="Retry selected folder scan" aria-label="Retry selected folder scan" className="flex shrink-0 items-center gap-2 rounded-md border border-white/20 bg-[#f7f4e9] px-2.5 py-1.5 font-medium text-[#071110] hover:bg-white disabled:opacity-50"><RefreshCw size={13} /> Retry</button></div>}
@@ -216,24 +229,42 @@ export default function Page() {
             )
           ) : (
             <SortWorkspace
+              key={`${sortLocation.scope}:${sortLocation.folder}`}
               images={currentSortImages}
               folders={data?.folders ?? []}
-              sourceCount={data?.counts?.sandbox ?? 0}
-              sourceFolderName={sourceFolderName}
+              sourceCount={currentSortImages.length}
+              sourceLocationName={sortLocationName}
               destinationFolderName={destinationFolderName}
+              onChooseSourceFolder={() => setShowSortFolderPicker(true)}
+              moveDisabled={sortLocation.scope === 'destination' && sortLocation.folder === (folder || '.')}
               folder={folder}
               setFolder={setFolder}
               selectedImages={selectedImages}
               busy={busy}
               onToggleImage={toggleImage}
               onImageMissing={() => void mutate()}
-              onDeleteImage={(image) => { const sourceImage = data?.sandbox.find((item) => item.id === image.id); if (sourceImage) setConfirmDelete({ scope: 'sandbox', image: sourceImage }) }}
+              onDeleteImage={(image) => setConfirmDelete({ scope: image.scope, image })}
               onCreateFolder={(parent, name) => operate({ action: 'create-folder', folder: parent, name })}
               onDeleteFolder={setConfirmDeleteFolder}
-              onMove={(ids, destination) => operate({ action: 'move', ids, folder: destination })}
+              onMove={(ids, destination) => operate({ action: 'move', sourceScope: sortLocation.scope, ids, folder: destination })}
             />
           )}
         </section>
+        {mode === 'sort' && <SortFolderPicker
+          open={showSortFolderPicker}
+          sourceFolderName={sourceFolderName}
+          destinationFolderName={destinationFolderName}
+          sourceFolders={data?.sourceFolders ?? []}
+          destinationFolders={data?.destinationFolders ?? []}
+          scope={sortLocation.scope}
+          folder={sortLocation.folder}
+          onConfirm={(scope, selectedFolder) => {
+            setSortLocation({ scope, folder: selectedFolder })
+            setSelectedImages(new Set())
+            setShowSortFolderPicker(false)
+          }}
+          onClose={() => setShowSortFolderPicker(false)}
+        />}
         {mode === 'duplicates' && <DuplicateFolderPicker
           open={showFolderPicker}
           destinationFolderName={destinationFolderName}
@@ -246,7 +277,7 @@ export default function Page() {
           onScan={() => void scanSelectedFolder()}
         />}
       </div>
-      {confirmDelete && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="delete-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><div className="flex items-start justify-between gap-4"><div><h2 id="delete-title" className="text-base font-semibold">Are you sure you want to delete this image?</h2><p className="mt-1 break-all text-sm text-white/55">{confirmDelete.image.name} will be permanently deleted from {confirmDelete.scope === 'destination' ? destinationFolderName : sourceFolderName}.</p></div><button onClick={() => setConfirmDelete(null)} aria-label="Close delete confirmation" className="rounded-md p-1.5 text-white/50 hover:bg-white/10 hover:text-white"><X size={16} /></button></div><div className="mt-5 grid grid-cols-2 gap-2"><button onClick={() => setConfirmDelete(null)} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5">Cancel</button><button disabled={busy} onClick={() => confirmDelete && void operate({ action: 'delete', scope: confirmDelete.scope, id: confirmDelete.image.id })} className="rounded-md bg-[#e06a5f] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#ef7b70] disabled:opacity-50">Delete image</button></div></div></div>}
+      {confirmDelete && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="delete-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><div className="flex items-start justify-between gap-4"><div><h2 id="delete-title" className="text-base font-semibold">Are you sure you want to delete this image?</h2><p className="mt-1 break-all text-sm text-white/55">{confirmDelete.image.name} will be permanently deleted from {deleteLocationName}.</p></div><button onClick={() => setConfirmDelete(null)} aria-label="Close delete confirmation" className="rounded-md p-1.5 text-white/50 hover:bg-white/10 hover:text-white"><X size={16} /></button></div><div className="mt-5 grid grid-cols-2 gap-2"><button onClick={() => setConfirmDelete(null)} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5">Cancel</button><button disabled={busy} onClick={() => confirmDelete && void operate({ action: 'delete', scope: confirmDelete.scope, id: confirmDelete.image.id })} className="rounded-md bg-[#e06a5f] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#ef7b70] disabled:opacity-50">Delete image</button></div></div></div>}
       {confirmDeleteFolder && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="delete-folder-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><h2 id="delete-folder-title" className="text-base font-semibold">Delete empty folder?</h2><p className="mt-2 break-all text-sm text-white/55">{confirmDeleteFolder} will be removed if it contains no files or subfolders.</p><div className="mt-5 grid grid-cols-2 gap-2"><button onClick={() => setConfirmDeleteFolder(null)} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5">Cancel</button><button disabled={busy} onClick={() => { const folderToDelete = confirmDeleteFolder; if (folderToDelete) void operate({ action: 'delete-folder', folder: folderToDelete }).then((success) => { setConfirmDeleteFolder(null); if (success) setFolder('') }) }} className="rounded-md bg-[#e06a5f] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#ef7b70] disabled:opacity-50">Delete folder</button></div></div></div>}
       {confirmRebuild && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="rebuild-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><h2 id="rebuild-title" className="text-base font-semibold">Rebuild the selected folder index?</h2><p className="mt-2 text-sm leading-5 text-white/60">This clears the cached SHA-256 fingerprints and scans only the selected folder and its subfolders again. After scanning, supported image files are renumbered sequentially within each folder; extensions are preserved.</p><div className="mt-5 grid grid-cols-2 gap-2"><button type="button" onClick={() => setConfirmRebuild(false)} disabled={rebuilding} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5 disabled:opacity-50">Cancel</button><button type="button" onClick={() => void rebuildIndex()} disabled={rebuilding || selectedIndexStatus?.status === 'scanning'} className="flex items-center justify-center gap-2 rounded-md bg-[#f7f4e9] px-3 py-2.5 text-sm font-semibold text-[#071110] hover:bg-white disabled:opacity-50">{rebuilding ? <><RefreshCw size={14} className="animate-spin" /> Rebuilding…</> : 'Rebuild folder index'}</button></div></div></div>}
     </main>
