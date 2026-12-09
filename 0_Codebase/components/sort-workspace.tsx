@@ -23,7 +23,7 @@ type SortWorkspaceProps = {
   onToggleImage: (id: string) => void
   onToggleVisibleImages: (ids: string[]) => void
   onImageMissing: () => void
-  onDeleteImage: (image: SortImage) => void
+  onDeleteSelected: () => void
   onCreateFolder: (folder: string, name: string) => Promise<boolean>
   onDeleteFolder: (folder: string) => void
   onMove: (ids: string[], folder: string) => Promise<boolean>
@@ -80,7 +80,7 @@ function findFirstFolderMatch(nodes: FolderNode[], query: string): string | unde
   return visit(nodes)
 }
 
-export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onToggleVisibleImages, onImageMissing, onDeleteImage, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
+export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onToggleVisibleImages, onImageMissing, onDeleteSelected, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [folderName, setFolderName] = useState('')
@@ -144,7 +144,10 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
           <p className="min-w-0 truncate text-xs font-medium text-white/65">Images in <span className="text-white/85">{sourceLocationName}</span> <span className="ml-1 font-mono text-white/40">{sourceCount.toLocaleString()}</span></p>
           <button type="button" onClick={onChooseSourceFolder} aria-label={`Choose folder to sort; currently ${sourceLocationName}`} title="Select folder" className="flex shrink-0 items-center gap-1.5 rounded-md border border-white/10 px-2 py-1.5 text-[10px] font-semibold text-white/60 transition hover:border-[#e5b84b]/40 hover:text-[#e5b84b]"><FolderOpen size={14} aria-hidden="true" /><span>Select folder</span></button>
         </div>
-        <button type="button" onClick={() => onToggleVisibleImages(visibleImages.map((image) => image.id))} disabled={!visibleImages.length || busy} aria-pressed={allVisibleSelected} aria-label={allVisibleSelected ? 'Deselect all images' : 'Select all shown images'} title={allVisibleSelected ? 'Deselect all images' : 'Select all shown images'} className="shrink-0 rounded-md border border-white/10 px-2 py-1.5 text-[10px] font-semibold text-white/60 transition hover:border-[#56c28c]/50 hover:text-[#56c28c] focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-[#e5b84b] disabled:cursor-not-allowed disabled:opacity-40">{allVisibleSelected ? 'Deselect all' : 'Select all shown'}</button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button type="button" onClick={() => { onToggleVisibleImages(visibleImages.map((image) => image.id)); if (!allVisibleSelected) { folderSearchRef.current?.focus(); folderSearchRef.current?.select() } }} disabled={!visibleImages.length || busy} aria-pressed={allVisibleSelected} aria-label={allVisibleSelected ? 'Deselect all images' : 'Select all shown images'} title={allVisibleSelected ? 'Deselect all images' : 'Select all shown images'} className="shrink-0 rounded-md border border-white/10 px-2 py-1.5 text-[10px] font-semibold text-white/60 transition hover:border-[#56c28c]/50 hover:text-[#56c28c] focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-[#e5b84b] disabled:cursor-not-allowed disabled:opacity-40">{allVisibleSelected ? 'Deselect all' : 'Select All'}</button>
+          {selectedImages.size > 0 && <button type="button" onClick={onDeleteSelected} disabled={busy} aria-label={`Delete ${selectedImages.size} selected ${selectedImages.size === 1 ? 'image' : 'images'}`} className="flex shrink-0 items-center gap-1.5 rounded-md border border-[#e06a5f]/60 px-2 py-1.5 text-[10px] font-semibold text-[#f28b80] hover:bg-[#e06a5f]/10 focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-[#e5b84b] disabled:opacity-40"><Trash2 size={13} aria-hidden="true" /> Delete ({selectedImages.size})</button>}
+        </div>
       </header>
       {images.length ? <div className="grid min-h-0 flex-1 grid-cols-3 grid-rows-5 gap-2 overflow-hidden lg:grid-cols-5 lg:grid-rows-3">
         {visibleImages.map((image) => {
@@ -153,7 +156,6 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
             <button type="button" data-sort-image-select aria-label={`Select ${image.name}`} aria-pressed={selected} onClick={() => { onToggleImage(image.id); folderSearchRef.current?.focus(); folderSearchRef.current?.select() }} className="absolute inset-0 size-full focus:z-20 focus:outline focus:outline-2 focus:outline-offset-[-3px] focus:outline-[#e5b84b]">
               <img src={image.url} alt={image.name} loading="lazy" onError={onImageMissing} className="size-full object-contain" />
             </button>
-            <button type="button" aria-label={`Delete ${image.name}`} onClick={() => onDeleteImage(image)} className="absolute right-1.5 top-1.5 z-10 rounded-md border border-[#e06a5f]/60 bg-[#071110]/85 p-1.5 text-[#f28b80] hover:bg-[#e06a5f]/20"><Trash2 size={13} /></button>
             {selected && <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 rounded bg-[#56c28c] px-2 py-1 text-[10px] font-semibold text-[#071110]">Selected</span>}
           </article>
         })}
