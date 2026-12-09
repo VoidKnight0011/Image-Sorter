@@ -21,6 +21,7 @@ type SortWorkspaceProps = {
   selectedImages: Set<string>
   busy: boolean
   onToggleImage: (id: string) => void
+  onToggleVisibleImages: (ids: string[]) => void
   onImageMissing: () => void
   onDeleteImage: (image: SortImage) => void
   onCreateFolder: (folder: string, name: string) => Promise<boolean>
@@ -79,7 +80,7 @@ function findFirstFolderMatch(nodes: FolderNode[], query: string): string | unde
   return visit(nodes)
 }
 
-export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onImageMissing, onDeleteImage, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
+export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onToggleVisibleImages, onImageMissing, onDeleteImage, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [folderName, setFolderName] = useState('')
@@ -89,6 +90,7 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
   const folderListRef = useRef<HTMLDivElement>(null)
   const moveButtonRef = useRef<HTMLButtonElement>(null)
   const visibleImages = images.slice(0, VISIBLE_IMAGE_LIMIT)
+  const allVisibleSelected = visibleImages.length > 0 && visibleImages.every((image) => selectedImages.has(image.id))
   const tree = useMemo(() => makeFolderTree(folders), [folders])
   const folderFilter = useMemo(() => filterFolderTree(tree, folderSearch), [tree, folderSearch])
   const firstFolderMatch = useMemo(() => findFirstFolderMatch(tree, folderSearch), [tree, folderSearch])
@@ -138,8 +140,11 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
   return <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(38rem,1fr)_minmax(18rem,1fr)] gap-3 overflow-y-auto lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] lg:grid-rows-1 lg:overflow-hidden">
     <section ref={imageGridRef} aria-label="Source images to sort" tabIndex={-1} className="flex min-h-0 flex-col rounded-lg border border-white/10 bg-[#091513] p-2 focus:outline focus:outline-2 focus:outline-[#e5b84b]">
       <header className="mb-2 flex shrink-0 items-center justify-between gap-2 px-1">
-        <p className="min-w-0 truncate text-xs font-medium text-white/65">Images in <span className="text-white/85">{sourceLocationName}</span> <span className="ml-1 font-mono text-white/40">{sourceCount.toLocaleString()}</span></p>
-        <button type="button" onClick={onChooseSourceFolder} aria-label={`Choose folder to sort; currently ${sourceLocationName}`} title="Select folder" className="flex shrink-0 items-center gap-1.5 rounded-md border border-white/10 px-2 py-1.5 text-[10px] font-semibold text-white/60 transition hover:border-[#e5b84b]/40 hover:text-[#e5b84b]"><FolderOpen size={14} aria-hidden="true" /><span>Select folder</span></button>
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="min-w-0 truncate text-xs font-medium text-white/65">Images in <span className="text-white/85">{sourceLocationName}</span> <span className="ml-1 font-mono text-white/40">{sourceCount.toLocaleString()}</span></p>
+          <button type="button" onClick={onChooseSourceFolder} aria-label={`Choose folder to sort; currently ${sourceLocationName}`} title="Select folder" className="flex shrink-0 items-center gap-1.5 rounded-md border border-white/10 px-2 py-1.5 text-[10px] font-semibold text-white/60 transition hover:border-[#e5b84b]/40 hover:text-[#e5b84b]"><FolderOpen size={14} aria-hidden="true" /><span>Select folder</span></button>
+        </div>
+        <button type="button" onClick={() => onToggleVisibleImages(visibleImages.map((image) => image.id))} disabled={!visibleImages.length || busy} aria-pressed={allVisibleSelected} aria-label={allVisibleSelected ? 'Deselect all images' : 'Select all shown images'} title={allVisibleSelected ? 'Deselect all images' : 'Select all shown images'} className="shrink-0 rounded-md border border-white/10 px-2 py-1.5 text-[10px] font-semibold text-white/60 transition hover:border-[#56c28c]/50 hover:text-[#56c28c] focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-[#e5b84b] disabled:cursor-not-allowed disabled:opacity-40">{allVisibleSelected ? 'Deselect all' : 'Select all shown'}</button>
       </header>
       {images.length ? <div className="grid min-h-0 flex-1 grid-cols-3 grid-rows-5 gap-2 overflow-hidden lg:grid-cols-5 lg:grid-rows-3">
         {visibleImages.map((image) => {

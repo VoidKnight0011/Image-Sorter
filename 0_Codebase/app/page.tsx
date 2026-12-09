@@ -246,6 +246,7 @@ export default function Page() {
               selectedImages={selectedImages}
               busy={busy}
               onToggleImage={toggleImage}
+              onToggleVisibleImages={(ids) => setSelectedImages((previous) => ids.every((id) => previous.has(id)) ? new Set() : new Set(ids))}
               onImageMissing={() => void mutate()}
               onDeleteImage={(image) => setConfirmDelete({ scope: image.scope, image })}
               onCreateFolder={(parent, name) => operate({ action: 'create-folder', folder: parent, name })}
