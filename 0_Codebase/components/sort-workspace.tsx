@@ -6,7 +6,7 @@ import { ChevronDown, FolderOpen, FolderPlus, Search, Trash2, X } from 'lucide-r
 type SortImage = { id: string; name: string; scope: 'sandbox' | 'destination'; url: string; size: number; modifiedAt: string; historyKey: string }
 export type FolderNode = { name: string; path: string; children: FolderNode[] }
 
-const VISIBLE_IMAGE_LIMIT = 9
+const VISIBLE_IMAGE_LIMIT = 15
 
 type SortWorkspaceProps = {
   images: SortImage[]
@@ -135,13 +135,13 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
     }
   }
 
-  return <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(18rem,0.9fr)_minmax(18rem,1fr)] gap-3 overflow-y-auto sm:grid-cols-[minmax(0,1.04fr)_minmax(0,1fr)] sm:grid-rows-1 sm:overflow-hidden">
+  return <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(38rem,1fr)_minmax(18rem,1fr)] gap-3 overflow-y-auto lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] lg:grid-rows-1 lg:overflow-hidden">
     <section ref={imageGridRef} aria-label="Source images to sort" tabIndex={-1} className="flex min-h-0 flex-col rounded-lg border border-white/10 bg-[#091513] p-2 focus:outline focus:outline-2 focus:outline-[#e5b84b]">
       <header className="mb-2 flex shrink-0 items-center justify-between gap-2 px-1">
         <p className="min-w-0 truncate text-xs font-medium text-white/65">Images in <span className="text-white/85">{sourceLocationName}</span> <span className="ml-1 font-mono text-white/40">{sourceCount.toLocaleString()}</span></p>
         <button type="button" onClick={onChooseSourceFolder} aria-label={`Choose folder to sort; currently ${sourceLocationName}`} title="Select folder" className="flex shrink-0 items-center gap-1.5 rounded-md border border-white/10 px-2 py-1.5 text-[10px] font-semibold text-white/60 transition hover:border-[#e5b84b]/40 hover:text-[#e5b84b]"><FolderOpen size={14} aria-hidden="true" /><span>Select folder</span></button>
       </header>
-      {images.length ? <div className="grid min-h-0 flex-1 grid-cols-3 grid-rows-3 gap-2 overflow-hidden">
+      {images.length ? <div className="grid min-h-0 flex-1 grid-cols-3 grid-rows-5 gap-2 overflow-hidden lg:grid-cols-5 lg:grid-rows-3">
         {visibleImages.map((image) => {
           const selected = selectedImages.has(image.id)
           return <article key={image.id} className={`relative min-h-0 min-w-0 overflow-hidden rounded-md border bg-black/20 ${selected ? 'border-[#56c28c] ring-2 ring-[#56c28c]' : 'border-white/10 opacity-90'}`}>
