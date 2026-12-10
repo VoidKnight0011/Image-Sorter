@@ -11,7 +11,7 @@ type ImageScope = 'sandbox' | 'destination'
 type SortScope = 'sandbox' | 'destination'
 type LocalImage = { id: string; name: string; scope: ImageScope; url: string; size: number; modifiedAt: string; historyKey: string }
 type DuplicatePair = { current: LocalImage; match: LocalImage; distance: number }
-type IndexStatus = { status: 'scanning' | 'paused' | 'stopped' | 'ready' | 'error'; processed: number; total: number; failed: number; percent: number; scopeCounts: { sandbox: number; staged: number; destination: number }; indexedFolder?: string; indexedScope?: 'source' | 'destination'; pauseRequested?: boolean; stopRequested?: boolean; finalizing?: boolean; error?: string }
+type IndexStatus = { status: 'scanning' | 'paused' | 'stopped' | 'ready' | 'error'; processed: number; total: number; failed: number; percent: number; scopeCounts: { sandbox: number; staged: number; destination: number }; indexedFolder?: string; indexedScope?: 'source' | 'destination'; pauseRequested?: boolean; stopRequested?: boolean; finalizing?: boolean; renamed?: number; error?: string }
 type ImageData = { ready: boolean; error?: string; sortImages: LocalImage[]; counts: { sandbox: number; destination: number }; folders: string[]; sourceFolders: string[]; destinationFolders: string[]; historyKeys: string[]; unreadableImages: { path: string; scope: ImageScope; id: string; name: string }[]; duplicatePairs: DuplicatePair[]; index: IndexStatus; sourceFolder?: string; destinationFolder?: string }
 
 const fetcher = async (url: string): Promise<ImageData> => {
@@ -251,7 +251,7 @@ export default function Page() {
               <div className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-md border border-[#e5b84b]/20 bg-[#e5b84b]/5 px-3 py-2">
                 <div className="min-w-0">
                   <p className="truncate text-xs font-semibold text-[#f1ce68]">{selectedIndexStatus.status === 'ready' ? 'Selected folder' : selectedIndexStatus.finalizing ? 'Renumbering folder' : 'Scanning folder'} · {selectedDuplicateFolder === '.' ? destinationFolderName : `${destinationFolderName}/${selectedDuplicateFolder}`}</p>
-                  <p className="mt-0.5 text-[10px] text-white/45">{selectedIndexStatus.total.toLocaleString()} images · includes subfolders · exact SHA-256 matches only</p>
+                  <p className="mt-0.5 text-[10px] text-white/45">{selectedIndexStatus.total.toLocaleString()} images · includes subfolders · exact SHA-256 matches only{selectedIndexStatus.status === 'ready' && selectedIndexStatus.renamed !== undefined ? ` · ${selectedIndexStatus.renamed.toLocaleString()} renamed` : ''}</p>
                 </div>
                 <button type="button" disabled={selectedIndexStatus.status === 'scanning' || startingScan} onClick={() => setShowFolderPicker(true)} className="shrink-0 rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/65 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40">Change folder</button>
               </div>
@@ -378,7 +378,7 @@ function IndexProgress({ index, folderRoot, controlAction, onPause, onResume, on
     <div className="h-1.5 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-label="Folder indexing progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={index.percent}>
       <div className="h-full rounded-full bg-[#e5b84b] transition-[width] duration-300" style={{ width: `${index.percent}%` }} />
     </div>
-    <p className="mt-1.5 text-[10px] text-white/40">{index.indexedScope === 'source' ? 'The selected source folder and its subfolders are scanned without pulling in other folders.' : 'Only images in this selected folder and its subfolders are scanned.'} {index.failed ? `${index.failed} unreadable image${index.failed === 1 ? '' : 's'} skipped.` : 'Unchanged images are reused on later scans.'}</p>
+    <p className="mt-1.5 text-[10px] text-white/40">{index.indexedScope === 'source' ? 'The selected source folder and its subfolders are scanned without pulling in other folders. Unchanged images may be reused.' : 'New scans reread every image in the selected folder and its subfolders; resuming keeps completed work.'} {index.failed ? `${index.failed} unreadable image${index.failed === 1 ? '' : 's'} skipped.` : ''}</p>
   </section>
 }
 

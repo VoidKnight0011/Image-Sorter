@@ -54,7 +54,7 @@ export function DuplicateFolderPicker({ open, destinationFolderName, folders, se
       <div>
         <h2 id="duplicate-folder-title" className="text-base font-semibold">Reorganize all destination images?</h2>
         <p className="mt-2 text-sm leading-6 text-white/65">This scans {destinationFolderName} and every subfolder, then renames supported images in each folder to FolderName_N, oldest creation date first. File extensions are preserved; folders themselves are not renamed.</p>
-        <p className="mt-2 text-xs leading-5 text-white/50">When creation time is unavailable, the file change time is used. Existing filenames will change.</p>
+        <p className="mt-2 text-xs leading-5 text-white/50">In File Explorer, sort by Date created (ascending), not Date; Date can use photo metadata. Files with the same creation time are ordered by name. Existing filenames will change; creation dates will not.</p>
         {error && <p role="alert" className="mt-3 text-sm text-[#f28b80]">{error}</p>}
       </div>
       <div className="flex justify-end gap-2">
@@ -67,7 +67,7 @@ export function DuplicateFolderPicker({ open, destinationFolderName, folders, se
         <div className="rounded-lg border border-[#e5b84b]/20 bg-[#e5b84b]/10 p-2 text-[#e5b84b]"><FolderOpen size={18} aria-hidden="true" /></div>
         <div>
           <h2 id="duplicate-folder-title" className="text-base font-semibold">Choose a destination folder</h2>
-          <p className="mt-1 max-w-lg text-xs leading-5 text-white/50">Scans this folder and its subfolders for exact duplicates. After scanning, images are renumbered by creation date within each folder; extensions are preserved.</p>
+          <p className="mt-1 max-w-lg text-xs leading-5 text-white/50">Rereads every supported image in this folder and its subfolders for exact duplicates. After scanning, images are renumbered by creation date within each folder; extensions are preserved. In File Explorer, sort by Date created, not Date.</p>
         </div>
       </div>
       <button type="button" onClick={onClose} aria-label="Close folder selection" className="rounded-md p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"><X size={16} /></button>

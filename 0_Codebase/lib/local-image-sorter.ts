@@ -301,10 +301,14 @@ export async function normalizeDestinationImageNames(indexedFolder: string) {
     const sourceNames = new Set(group.map((file) => path.basename(file)))
     const targets = new Set<string>()
     const dated = await Promise.all(group.map(async (source) => {
-      const info = await fs.stat(source)
-      return { source, createdAt: info.birthtimeMs > 0 ? info.birthtimeMs : info.ctimeMs }
+      const info = await fs.stat(source, { bigint: true })
+      if (info.birthtimeNs <= BigInt(0)) throw new Error(`Cannot renumber ${folderName}: creation date is unavailable for ${path.basename(source)}`)
+      return { source, createdAt: info.birthtimeNs }
     }))
-    const sorted = dated.sort((left, right) => left.createdAt - right.createdAt || collator.compare(path.basename(left.source), path.basename(right.source)) || left.source.localeCompare(right.source))
+    const sorted = dated.sort((left, right) => {
+      if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1
+      return collator.compare(path.basename(left.source), path.basename(right.source)) || left.source.localeCompare(right.source)
+    })
 
     sorted.forEach(({ source }, index) => {
       const filename = `${folderName}_${index + 1}${path.extname(source)}`
@@ -363,9 +367,9 @@ export async function normalizeDestinationImageNames(indexedFolder: string) {
   }
 }
 
-export function discoverAndIndexSelectedDestinationFolder(indexedFolder: string, force = false, renumberAfterScan = false) {
-  const afterComplete = renumberAfterScan ? async () => { await normalizeDestinationImageNames(indexedFolder) } : undefined
-  startImageIndexScan((shouldPause) => listDiscoveredImages('destination', shouldPause, indexedFolder), indexedFolder, force, 'destination', '', afterComplete)
+export function discoverAndIndexSelectedDestinationFolder(indexedFolder: string, force = false, renumberAfterScan = false, deepRefresh = false) {
+  const afterComplete = renumberAfterScan ? () => normalizeDestinationImageNames(indexedFolder) : undefined
+  startImageIndexScan((shouldPause) => listDiscoveredImages('destination', shouldPause, indexedFolder), indexedFolder, force, 'destination', '', afterComplete, deepRefresh)
 }
 
 export function ensureSourceIndexScan() {

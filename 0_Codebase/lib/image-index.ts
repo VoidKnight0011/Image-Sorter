@@ -31,6 +31,7 @@ export type IndexStatus = {
   indexedFolder?: string
   indexedScope?: 'source' | 'destination'
   finalizing?: boolean
+  renamed?: number
 }
 
 export type IndexedDuplicatePair = { current: IndexedImage; match: IndexedImage; distance: number }
@@ -47,7 +48,8 @@ type ScanRequest = {
   indexedFolder: string
   indexedScope: NonNullable<IndexStatus['indexedScope']>
   sourceRoot: string
-  afterComplete?: (files: DiscoveredImage[]) => Promise<void> | void
+  afterComplete?: (files: DiscoveredImage[]) => Promise<number> | number
+  deepRefresh?: boolean
 }
 type IndexRuntime = { database?: DatabaseSync; scanPromise?: Promise<void>; pendingScan?: ScanRequest; lastScanAt: number; pauseRequested: boolean; stopRequested: boolean }
 type GlobalWithImageIndex = typeof globalThis & { __imageSorterIndexRuntime?: IndexRuntime }
@@ -440,12 +442,12 @@ async function runWithConcurrency<T, R>(items: T[], concurrency: number, task: (
   return results
 }
 
-export function startImageIndexScan(discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>, indexedFolder: string, force = false, indexedScope: NonNullable<IndexStatus['indexedScope']> = 'destination', sourceRoot = '', afterComplete?: (files: DiscoveredImage[]) => Promise<void> | void) {
+export function startImageIndexScan(discover: (shouldPause: () => boolean) => Promise<DiscoveredImage[]>, indexedFolder: string, force = false, indexedScope: NonNullable<IndexStatus['indexedScope']> = 'destination', sourceRoot = '', afterComplete?: (files: DiscoveredImage[]) => Promise<number> | number, deepRefresh = false) {
   const runtime = getRuntime()
   if (runtime.scanPromise) {
     const current = readStatus()
     if (indexedScope === 'destination' && current?.indexedScope === 'source' && !runtime.pendingScan) {
-      runtime.pendingScan = { discover, indexedFolder, indexedScope, sourceRoot, afterComplete }
+      runtime.pendingScan = { discover, indexedFolder, indexedScope, sourceRoot, afterComplete, deepRefresh }
       requestImageIndexStop()
     }
     return
@@ -461,6 +463,11 @@ export function startImageIndexScan(discover: (shouldPause: () => boolean) => Pr
   saveStatus(makeStatus('scanning', 0, 0, 0, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
   runtime.scanPromise = (async () => {
     try {
+      if (deepRefresh) {
+        const folderFilter = indexedFolder === '.' ? '' : "AND (id = ? OR substr(id, 1, length(?) + 1) = ? || '/')"
+        const folderValues = indexedFolder === '.' ? [] : [indexedFolder, indexedFolder, indexedFolder]
+        getDatabase().prepare(`UPDATE image_fingerprints SET hash_version = 0, fingerprint_error = 0, sha256 = NULL WHERE scope IN (${scannedScopes.map(() => '?').join(', ')}) ${folderFilter}`).run(...scannedScopes, ...folderValues)
+      }
       const files = await discover(() => runtime.pauseRequested || runtime.stopRequested)
       if (runtime.pauseRequested || runtime.stopRequested) {
         const progress = getIndexCounts(scannedScopes, indexedFolder)
@@ -495,12 +502,13 @@ export function startImageIndexScan(discover: (shouldPause: () => boolean) => Pr
       }
 
       progress = getIndexCounts(scannedScopes, indexedFolder)
+      let renamed: number | undefined
       if (afterComplete) {
         saveStatus({ ...makeStatus('scanning', progress.total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope), finalizing: true })
-        await afterComplete(files)
+        renamed = await afterComplete(files)
         progress = getIndexCounts(scannedScopes, indexedFolder)
       }
-      saveStatus(makeStatus('ready', progress.total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope))
+      saveStatus({ ...makeStatus('ready', progress.total, progress.processed, progress.failed, undefined, getIndexCounts().scopeCounts, indexedFolder, indexedScope), ...(renamed !== undefined ? { renamed } : {}) })
       if (sourceRoot) markSourceIndexScanComplete(sourceRoot)
     } catch (error) {
       const counts = getIndexCounts(scannedScopes, indexedFolder)
@@ -514,7 +522,7 @@ export function startImageIndexScan(discover: (shouldPause: () => boolean) => Pr
     runtime.scanPromise = undefined
     const pendingScan = runtime.pendingScan
     runtime.pendingScan = undefined
-    if (pendingScan) startImageIndexScan(pendingScan.discover, pendingScan.indexedFolder, true, pendingScan.indexedScope, pendingScan.sourceRoot, pendingScan.afterComplete)
+    if (pendingScan) startImageIndexScan(pendingScan.discover, pendingScan.indexedFolder, true, pendingScan.indexedScope, pendingScan.sourceRoot, pendingScan.afterComplete, pendingScan.deepRefresh)
   })
 }
 

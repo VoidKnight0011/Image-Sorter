@@ -34,7 +34,7 @@ export async function POST(request: Request) {
       if (typeof body.folder !== 'string') return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
       await resolveFolderWithin('destination', body.folder)
       if (!prepareImageIndexScan(body.folder, 'destination')) return NextResponse.json({ error: 'The image index is already being built' }, { status: 409 })
-      discoverAndIndexSelectedDestinationFolder(body.folder, true, true)
+      discoverAndIndexSelectedDestinationFolder(body.folder, true, true, true)
       return NextResponse.json(getImageIndexStatus(), { status: 202 })
     }
     if (body?.action !== 'rebuild') return NextResponse.json({ error: 'Choose a destination folder to scan' }, { status: 400 })
