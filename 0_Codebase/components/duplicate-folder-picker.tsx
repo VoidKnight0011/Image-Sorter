@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { FolderOpen, Search, X } from 'lucide-react'
+import { FolderOpen, RefreshCw, Search, X } from 'lucide-react'
 import { filterFolderTree, FolderTree, makeFolderTree } from '@/components/sort-workspace'
 
 type DuplicateFolderPickerProps = {
@@ -14,9 +14,12 @@ type DuplicateFolderPickerProps = {
   onSelect: (folder: string) => void
   onClose: () => void
   onScan: () => void
+  onReorganizeAll: () => void
+  error?: string
 }
 
-export function DuplicateFolderPicker({ open, destinationFolderName, folders, selectedFolder, busy, busyLabel = 'Starting scan…', onSelect, onClose, onScan }: DuplicateFolderPickerProps) {
+export function DuplicateFolderPicker({ open, destinationFolderName, folders, selectedFolder, busy, busyLabel = 'Starting scan…', onSelect, onClose, onScan, onReorganizeAll, error }: DuplicateFolderPickerProps) {
+  const [confirmReorganize, setConfirmReorganize] = useState(false)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const [search, setSearch] = useState('')
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
@@ -30,6 +33,10 @@ export function DuplicateFolderPicker({ open, destinationFolderName, folders, se
     if (!open && dialog.open) dialog.close()
   }, [open])
 
+  useEffect(() => {
+    if (!open) setConfirmReorganize(false)
+  }, [open])
+
   const selectedPath = selectedFolder === '.'
     ? destinationFolderName
     : selectedFolder
@@ -39,27 +46,43 @@ export function DuplicateFolderPicker({ open, destinationFolderName, folders, se
   return <dialog
     ref={dialogRef}
     aria-labelledby="duplicate-folder-title"
-    onCancel={(event) => { event.preventDefault(); onClose() }}
-    onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
+    onCancel={(event) => { event.preventDefault(); if (!busy && confirmReorganize) setConfirmReorganize(false); else if (!busy) onClose() }}
+    onClick={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}
     className={`${open ? 'flex' : 'hidden'} m-auto max-h-[calc(100dvh-2rem)] w-[min(calc(100vw-2rem),42rem)] flex-col overflow-hidden rounded-xl border border-[#e5b84b]/25 bg-[#0d1b19] p-0 text-[#f7f4e9] shadow-2xl backdrop:bg-black/75 backdrop:backdrop-blur-sm`}
   >
+    {confirmReorganize ? <div className="flex flex-col gap-4 p-5 sm:p-6">
+      <div>
+        <h2 id="duplicate-folder-title" className="text-base font-semibold">Reorganize all destination images?</h2>
+        <p className="mt-2 text-sm leading-6 text-white/65">This scans {destinationFolderName} and every subfolder, then renames supported images in each folder to FolderName_N, oldest creation date first. File extensions are preserved; folders themselves are not renamed.</p>
+        <p className="mt-2 text-xs leading-5 text-white/50">When creation time is unavailable, the file change time is used. Existing filenames will change.</p>
+        {error && <p role="alert" className="mt-3 text-sm text-[#f28b80]">{error}</p>}
+      </div>
+      <div className="flex justify-end gap-2">
+        <button type="button" autoFocus disabled={busy} onClick={() => setConfirmReorganize(false)} className="rounded-md border border-white/10 px-3.5 py-2.5 text-xs font-medium text-white/65 hover:bg-white/5 disabled:opacity-50">Cancel</button>
+        <button type="button" disabled={busy} onClick={onReorganizeAll} className="rounded-md bg-[#e5b84b] px-4 py-2.5 text-xs font-semibold text-[#071110] hover:bg-[#f1ce68] disabled:opacity-40">{busy ? busyLabel : 'Reorganize all images'}</button>
+      </div>
+    </div> : <>
     <div className="flex items-start justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-6">
       <div className="flex items-start gap-3">
         <div className="rounded-lg border border-[#e5b84b]/20 bg-[#e5b84b]/10 p-2 text-[#e5b84b]"><FolderOpen size={18} aria-hidden="true" /></div>
         <div>
           <h2 id="duplicate-folder-title" className="text-base font-semibold">Choose a destination folder</h2>
-          <p className="mt-1 max-w-lg text-xs leading-5 text-white/50">Scans this folder and its subfolders for exact duplicates. After scanning, images are renumbered within each folder; extensions are preserved.</p>
+          <p className="mt-1 max-w-lg text-xs leading-5 text-white/50">Scans this folder and its subfolders for exact duplicates. After scanning, images are renumbered by creation date within each folder; extensions are preserved.</p>
         </div>
       </div>
       <button type="button" onClick={onClose} aria-label="Close folder selection" className="rounded-md p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"><X size={16} /></button>
     </div>
 
     <div className="flex min-h-0 flex-1 flex-col p-4 sm:p-5">
-      <label className="mb-2 flex shrink-0 items-center gap-2 rounded-md border border-white/10 bg-[#071110] px-2.5 py-2 text-white/45 focus-within:border-[#e5b84b]/60">
-        <Search size={14} aria-hidden="true" />
-        <span className="sr-only">Search destination folders</span>
-        <input autoFocus={open} type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search destination folders…" className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/35" />
-      </label>
+      <div className="mb-2 flex shrink-0 gap-2">
+        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-white/10 bg-[#071110] px-2.5 py-2 text-white/45 focus-within:border-[#e5b84b]/60">
+          <Search size={14} aria-hidden="true" />
+          <span className="sr-only">Search destination folders</span>
+          <input autoFocus={open} type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search destination folders…" className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/35" />
+        </label>
+        <button type="button" disabled={busy} onClick={() => setConfirmReorganize(true)} aria-label="Reorganize all destination images" title="Reorganize all destination images" className="rounded-md border border-white/10 px-2.5 text-white/65 transition hover:border-[#e5b84b]/40 hover:text-[#e5b84b] focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-[#e5b84b] disabled:opacity-40"><RefreshCw size={15} aria-hidden="true" /></button>
+      </div>
+      {error && <p role="alert" className="mb-2 text-xs text-[#f28b80]">{error}</p>}
 
       <div className="min-h-40 flex-1 overflow-y-auto rounded-md border border-white/10 bg-[#071110] p-1.5">
         <button type="button" onClick={() => onSelect('.')} aria-pressed={selectedFolder === '.'} className={`mb-1 flex w-full items-center rounded px-2.5 py-2 text-left text-xs font-semibold transition ${selectedFolder === '.' ? 'bg-[#e5b84b]/15 text-[#f1ce68] ring-1 ring-[#e5b84b]/50' : 'text-white/65 hover:bg-white/5 hover:text-white'}`}>
@@ -78,5 +101,6 @@ export function DuplicateFolderPicker({ open, destinationFolderName, folders, se
         </div>
       </div>
     </div>
+    </>}
   </dialog>
 }

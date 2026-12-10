@@ -300,9 +300,13 @@ export async function normalizeDestinationImageNames(indexedFolder: string) {
     const existingNames = await fs.readdir(directory)
     const sourceNames = new Set(group.map((file) => path.basename(file)))
     const targets = new Set<string>()
-    const sorted = group.sort((left, right) => collator.compare(path.basename(left), path.basename(right)) || path.basename(left).localeCompare(path.basename(right)) || left.localeCompare(right))
+    const dated = await Promise.all(group.map(async (source) => {
+      const info = await fs.stat(source)
+      return { source, createdAt: info.birthtimeMs > 0 ? info.birthtimeMs : info.ctimeMs }
+    }))
+    const sorted = dated.sort((left, right) => left.createdAt - right.createdAt || collator.compare(path.basename(left.source), path.basename(right.source)) || left.source.localeCompare(right.source))
 
-    sorted.forEach((source, index) => {
+    sorted.forEach(({ source }, index) => {
       const filename = `${folderName}_${index + 1}${path.extname(source)}`
       const foldedFilename = filename.toLowerCase()
       if (targets.has(foldedFilename)) throw new Error(`The ${folderName} folder has image filenames that cannot be numbered safely`)
@@ -320,6 +324,8 @@ export async function normalizeDestinationImageNames(indexedFolder: string) {
 
   const staged: typeof moves = []
   const completed: typeof moves = []
+  const replacements = new Map(moves.map(({ source, destination }) => [path.relative(root, source).split(path.sep).join('/'), path.relative(root, destination).split(path.sep).join('/')]))
+  let historyUpdated = false
   try {
     for (const move of moves) {
       await fs.rename(move.source, move.temporary)
@@ -345,9 +351,12 @@ export async function normalizeDestinationImageNames(indexedFolder: string) {
         },
       }
     }))
+    await updateDuplicateHistoryPaths(replacements, 'destination')
+    historyUpdated = true
     updateIndexedImagePaths(updates)
     return completed.length
   } catch (error) {
+    if (historyUpdated) await updateDuplicateHistoryPaths(new Map([...replacements].map(([from, to]) => [to, from])), 'destination').catch(() => undefined)
     for (const move of [...completed].reverse()) await fs.rename(move.destination, move.temporary).catch(() => undefined)
     for (const move of [...staged].reverse()) await fs.rename(move.temporary, move.source).catch(() => undefined)
     throw error
@@ -596,7 +605,13 @@ async function updateDuplicateHistoryPaths(replacements: Map<string, string>, fr
   })
   if (!changed) return
   await fs.mkdir(path.dirname(historyPath()), { recursive: true })
-  await fs.writeFile(historyPath(), JSON.stringify({ keys }, null, 2), { mode: 0o600 })
+  const temporary = `${historyPath()}.${randomUUID()}.tmp`
+  try {
+    await fs.writeFile(temporary, JSON.stringify({ keys }, null, 2), { mode: 0o600 })
+    await fs.rename(temporary, historyPath())
+  } finally {
+    await fs.unlink(temporary).catch(() => undefined)
+  }
 }
 
 export async function deleteImage(scope: ImageScope, id: string) {

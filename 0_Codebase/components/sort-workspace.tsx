@@ -23,6 +23,7 @@ type SortWorkspaceProps = {
   onToggleImage: (id: string) => void
   onToggleVisibleImages: (ids: string[]) => void
   onImageMissing: () => void
+  onDeleteImage: (image: SortImage) => void
   onDeleteSelected: () => void
   onCreateFolder: (folder: string, name: string) => Promise<boolean>
   onDeleteFolder: (folder: string) => void
@@ -80,7 +81,7 @@ function findFirstFolderMatch(nodes: FolderNode[], query: string): string | unde
   return visit(nodes)
 }
 
-export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onToggleVisibleImages, onImageMissing, onDeleteSelected, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
+export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onToggleVisibleImages, onImageMissing, onDeleteImage, onDeleteSelected, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [folderName, setFolderName] = useState('')
@@ -156,6 +157,7 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
             <button type="button" data-sort-image-select aria-label={`Select ${image.name}`} aria-pressed={selected} onClick={() => { onToggleImage(image.id); folderSearchRef.current?.focus(); folderSearchRef.current?.select() }} className="absolute inset-0 size-full focus:z-20 focus:outline focus:outline-2 focus:outline-offset-[-3px] focus:outline-[#e5b84b]">
               <img src={image.url} alt={image.name} loading="lazy" onError={onImageMissing} className="size-full object-contain" />
             </button>
+            {!selected && <button type="button" disabled={busy} aria-label={`Delete ${image.name}`} title={`Delete ${image.name}`} onClick={() => onDeleteImage(image)} className="absolute right-1.5 top-1.5 z-10 rounded-md border border-[#e06a5f]/60 bg-[#071110]/90 p-1.5 text-[#f28b80] transition hover:bg-[#e06a5f]/20 focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-[#e5b84b] disabled:opacity-40"><Trash2 size={14} aria-hidden="true" /></button>}
             {selected && <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 rounded bg-[#56c28c] px-2 py-1 text-[10px] font-semibold text-[#071110]">Selected</span>}
           </article>
         })}

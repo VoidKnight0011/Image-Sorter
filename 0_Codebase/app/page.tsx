@@ -96,7 +96,12 @@ export default function Page() {
       const response = await fetch('/api/local-images/actions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'File operation failed')
-      setSelectedImages(new Set())
+      if (body.action === 'move') setSelectedImages(new Set())
+      if (body.action === 'delete' && typeof body.id === 'string') {
+        const deletedId = body.id
+        setSelectedImages((previous) => { const next = new Set(previous); next.delete(deletedId); return next })
+        await mutate((current) => current ? { ...current, sortImages: current.sortImages.filter((image) => image.id !== deletedId) } : current, { revalidate: false })
+      }
       setConfirmDelete(null)
       setConfirmDeleteFolder(null)
       if (body.action === 'move' && Array.isArray(body.ids)) {
@@ -139,8 +144,8 @@ export default function Page() {
     }
   }
 
-  async function scanSelectedFolder() {
-    if (selectedDuplicateFolder === null) return
+  async function scanSelectedFolder(folderToScan = selectedDuplicateFolder) {
+    if (folderToScan === null) return
     setDuplicateScanRequested(true)
     setStartingScan(true)
     setActionError('')
@@ -148,12 +153,13 @@ export default function Page() {
       const response = await fetch('/api/local-images/index', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'scan', folder: selectedDuplicateFolder }),
+        body: JSON.stringify({ action: 'scan', folder: folderToScan }),
       })
       const result = await response.json() as IndexStatus & { error?: string }
       if (!response.ok) throw new Error(result.error || 'Could not scan the selected destination folder')
+      setSelectedDuplicateFolder(folderToScan)
       indexScanActive.current = result.status === 'scanning'
-      if (result.indexedScope === 'destination' && result.indexedFolder === selectedDuplicateFolder) setDuplicateScanRequested(false)
+      if (result.indexedScope === 'destination' && result.indexedFolder === folderToScan) setDuplicateScanRequested(false)
       setShowFolderPicker(false)
       await Promise.all([mutateIndex(result, false), mutate()])
     } catch (caught) {
@@ -249,7 +255,7 @@ export default function Page() {
                 </div>
                 <button type="button" disabled={selectedIndexStatus.status === 'scanning' || startingScan} onClick={() => setShowFolderPicker(true)} className="shrink-0 rounded-md border border-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/65 hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40">Change folder</button>
               </div>
-              {selectedIndexStatus.finalizing ? <EmptyState title="Renumbering folder images" detail="The scan is complete. Supported images are being renamed sequentially before duplicate results appear." /> : nextDuplicate && duplicateMatch ? <div className="grid min-h-0 flex-1 grid-cols-2 gap-3"><ImagePanel image={nextDuplicate} label="DUPLICATE CANDIDATE" tone="blue" onDelete={() => setConfirmDelete({ scope: 'destination', image: nextDuplicate })} onMissing={() => void mutate()} /><ImagePanel image={duplicateMatch} label="EXACT SHA-256 MATCH" tone="gold" onMissing={() => void mutate()} /></div> : selectedIndexStatus.status === 'ready' ? <EmptyState title="No duplicate images found" detail="No exact SHA-256 matches remain in this folder and its subfolders." /> : <EmptyState title="Preparing the folder index" detail="Only the selected destination folder and its subfolders are being scanned." />}
+              {selectedIndexStatus.finalizing ? <EmptyState title="Renumbering folder images" detail="The scan is complete. Supported images are being renamed sequentially before duplicate results appear." /> : nextDuplicate && duplicateMatch ? <div className="grid min-h-0 flex-1 grid-cols-2 gap-3"><ImagePanel image={nextDuplicate} label="DUPLICATE CANDIDATE" tone="blue" onDelete={() => setConfirmDelete({ scope: 'destination', image: nextDuplicate })} onMissing={() => void mutate()} /><ImagePanel image={duplicateMatch} label="EXACT SHA-256 MATCH" tone="gold" onDelete={() => setConfirmDelete({ scope: 'destination', image: duplicateMatch })} onMissing={() => void mutate()} /></div> : selectedIndexStatus.status === 'ready' ? <EmptyState title="No duplicate images found" detail="No exact SHA-256 matches remain in this folder and its subfolders." /> : <EmptyState title="Preparing the folder index" detail="Only the selected destination folder and its subfolders are being scanned." />}
               <div className="mt-3 grid shrink-0 grid-cols-2 gap-3 border-t border-white/10 pt-3"><button disabled={!nextDuplicate || !duplicateMatch || selectedIndexStatus.status !== 'ready' || busy} onClick={() => nextDuplicate && setConfirmDelete({ scope: 'destination', image: nextDuplicate })} className="flex items-center justify-center gap-2 rounded-md border border-[#e06a5f]/50 px-3 py-3 text-sm font-medium text-[#f28b80] transition hover:bg-[#e06a5f]/10 disabled:opacity-40"><Trash2 size={16} /> Delete duplicate</button><button disabled={!nextDuplicate || !duplicateMatch || selectedIndexStatus.status !== 'ready' || busy} onClick={() => nextDuplicate && operate({ action: 'keep', scope: 'destination', id: nextDuplicate.id })} className="flex items-center justify-center gap-2 rounded-md bg-[#56c28c] px-3 py-3 text-sm font-semibold text-[#071110] transition hover:bg-[#6ed39f] disabled:opacity-40"><Check size={16} /> Keep</button></div>
             </div>
             ) : (
@@ -275,6 +281,7 @@ export default function Page() {
               onToggleImage={toggleImage}
               onToggleVisibleImages={(ids) => setSelectedImages((previous) => ids.every((id) => previous.has(id)) ? new Set() : new Set(ids))}
               onImageMissing={() => void mutate()}
+              onDeleteImage={(image) => setConfirmDelete({ scope: image.scope, image })}
               onDeleteSelected={() => setConfirmDeleteSelected({ scope: sortLocation.scope, ids: [...selectedImages], location: sortLocationName })}
               onCreateFolder={(parent, name) => operate({ action: 'create-folder', folder: parent, name })}
               onDeleteFolder={setConfirmDeleteFolder}
@@ -307,14 +314,30 @@ export default function Page() {
           onSelect={setSelectedDuplicateFolder}
           onClose={() => setShowFolderPicker(false)}
           onScan={() => void scanSelectedFolder()}
+          onReorganizeAll={() => void scanSelectedFolder('.')}
+          error={actionError}
         />}
       </div>
-      {confirmDelete && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="delete-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><div className="flex items-start justify-between gap-4"><div><h2 id="delete-title" className="text-base font-semibold">Are you sure you want to delete this image?</h2><p className="mt-1 break-all text-sm text-white/55">{confirmDelete.image.name} will be permanently deleted from {deleteLocationName}.</p></div><button onClick={() => setConfirmDelete(null)} aria-label="Close delete confirmation" className="rounded-md p-1.5 text-white/50 hover:bg-white/10 hover:text-white"><X size={16} /></button></div><div className="mt-5 grid grid-cols-2 gap-2"><button onClick={() => setConfirmDelete(null)} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5">Cancel</button><button disabled={busy} onClick={() => confirmDelete && void operate({ action: 'delete', scope: confirmDelete.scope, id: confirmDelete.image.id })} className="rounded-md bg-[#e06a5f] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#ef7b70] disabled:opacity-50">Delete image</button></div></div></div>}
+      {confirmDelete && <ConfirmImageDelete image={confirmDelete.image} location={deleteLocationName} busy={busy} error={actionError} onCancel={() => setConfirmDelete(null)} onConfirm={() => void operate({ action: 'delete', scope: confirmDelete.scope, id: confirmDelete.image.id })} />}
       {confirmDeleteSelected && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="delete-selected-title" aria-describedby="delete-selected-description" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><h2 id="delete-selected-title" className="text-base font-semibold">Delete {confirmDeleteSelected.ids.length} selected {confirmDeleteSelected.ids.length === 1 ? 'image' : 'images'}?</h2><p id="delete-selected-description" className="mt-2 break-words text-sm text-white/60">The selected {confirmDeleteSelected.ids.length === 1 ? 'image' : 'images'} will be permanently deleted from {confirmDeleteSelected.location}, including any selected images in its subfolders.</p><div className="mt-5 grid grid-cols-2 gap-2"><button type="button" autoFocus disabled={busy} onClick={() => setConfirmDeleteSelected(null)} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5 disabled:opacity-50">Cancel</button><button type="button" disabled={busy} onClick={() => void deleteSelectedImages()} className="rounded-md bg-[#e06a5f] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#ef7b70] disabled:opacity-50">{busy ? 'Deleting…' : 'Delete selected'}</button></div></div></div>}
       {confirmDeleteFolder && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="delete-folder-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><h2 id="delete-folder-title" className="text-base font-semibold">Delete empty folder?</h2><p className="mt-2 break-all text-sm text-white/55">{confirmDeleteFolder} will be removed if it contains no files or subfolders.</p><div className="mt-5 grid grid-cols-2 gap-2"><button onClick={() => setConfirmDeleteFolder(null)} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5">Cancel</button><button disabled={busy} onClick={() => { const folderToDelete = confirmDeleteFolder; if (folderToDelete) void operate({ action: 'delete-folder', folder: folderToDelete }).then((success) => { setConfirmDeleteFolder(null); if (success) setFolder('') }) }} className="rounded-md bg-[#e06a5f] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#ef7b70] disabled:opacity-50">Delete folder</button></div></div></div>}
-      {confirmRebuild && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="rebuild-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><h2 id="rebuild-title" className="text-base font-semibold">Rebuild the selected folder index?</h2><p className="mt-2 text-sm leading-5 text-white/60">This clears the cached SHA-256 fingerprints and scans only the selected folder and its subfolders again. After scanning, supported image files are renumbered sequentially within each folder; extensions are preserved.</p><div className="mt-5 grid grid-cols-2 gap-2"><button type="button" onClick={() => setConfirmRebuild(false)} disabled={rebuilding} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5 disabled:opacity-50">Cancel</button><button type="button" onClick={() => void rebuildIndex()} disabled={rebuilding || selectedIndexStatus?.status === 'scanning'} className="flex items-center justify-center gap-2 rounded-md bg-[#f7f4e9] px-3 py-2.5 text-sm font-semibold text-[#071110] hover:bg-white disabled:opacity-50">{rebuilding ? <><RefreshCw size={14} className="animate-spin" /> Rebuilding…</> : 'Rebuild folder index'}</button></div></div></div>}
+      {confirmRebuild && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-5" role="presentation"><div role="dialog" aria-modal="true" aria-labelledby="rebuild-title" className="w-full max-w-sm rounded-xl border border-white/15 bg-[#10201d] p-5 shadow-2xl"><h2 id="rebuild-title" className="text-base font-semibold">Rebuild the selected folder index?</h2><p className="mt-2 text-sm leading-5 text-white/60">This clears the cached SHA-256 fingerprints and scans only the selected folder and its subfolders again. After scanning, supported image files are renumbered by creation date within each folder; extensions are preserved.</p><div className="mt-5 grid grid-cols-2 gap-2"><button type="button" onClick={() => setConfirmRebuild(false)} disabled={rebuilding} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5 disabled:opacity-50">Cancel</button><button type="button" onClick={() => void rebuildIndex()} disabled={rebuilding || selectedIndexStatus?.status === 'scanning'} className="flex items-center justify-center gap-2 rounded-md bg-[#f7f4e9] px-3 py-2.5 text-sm font-semibold text-[#071110] hover:bg-white disabled:opacity-50">{rebuilding ? <><RefreshCw size={14} className="animate-spin" /> Rebuilding…</> : 'Rebuild folder index'}</button></div></div></div>}
     </main>
   )
+}
+
+function ConfirmImageDelete({ image, location, busy, error, onCancel, onConfirm }: { image: LocalImage; location: string; busy: boolean; error: string; onCancel: () => void; onConfirm: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialogRef.current?.showModal() }, [])
+  return <dialog ref={dialogRef} aria-labelledby="delete-title" aria-describedby="delete-description" onCancel={(event) => { event.preventDefault(); if (!busy) onCancel() }} className="m-auto w-[min(calc(100vw-2rem),24rem)] rounded-xl border border-white/15 bg-[#10201d] p-5 text-[#f7f4e9] shadow-2xl backdrop:bg-black/70">
+    <h2 id="delete-title" className="text-base font-semibold">Are you sure you want to delete this image?</h2>
+    <p id="delete-description" className="mt-1 break-all text-sm text-white/55">{image.name} will be permanently deleted from {location}.</p>
+    {error && <p role="alert" className="mt-2 text-sm text-[#f28b80]">{error}</p>}
+    <div className="mt-5 grid grid-cols-2 gap-2">
+      <button type="button" autoFocus disabled={busy} onClick={onCancel} className="rounded-md border border-white/10 px-3 py-2.5 text-sm text-white/70 hover:bg-white/5 disabled:opacity-50">Cancel</button>
+      <button type="button" disabled={busy} onClick={onConfirm} className="rounded-md bg-[#e06a5f] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#ef7b70] disabled:opacity-50">{busy ? 'Deleting…' : 'Delete image'}</button>
+    </div>
+  </dialog>
 }
 
 function IndexProgress({ index, folderRoot, controlAction, onPause, onResume, onStop }: { index: IndexStatus; folderRoot: string; controlAction: 'pause' | 'resume' | 'stop' | null; onPause: () => void; onResume: () => void; onStop: () => void }) {
@@ -360,7 +383,7 @@ function IndexProgress({ index, folderRoot, controlAction, onPause, onResume, on
 }
 
 function ImagePanel({ image, label, tone, onDelete, onMissing }: { image: LocalImage; label: string; tone: 'blue' | 'gold'; onDelete?: () => void; onMissing: () => void }) {
-  return <div className="relative min-h-0 overflow-hidden rounded-lg border border-white/10 bg-[#091513]"><img src={image.url} alt={`${image.name} ${label.toLowerCase()}`} onError={onMissing} className="size-full object-contain" /><span className={`absolute left-2 top-2 max-w-[90%] truncate rounded px-2 py-1 font-mono text-[9px] tracking-[0.12em] ${tone === 'blue' ? 'bg-[#3d71e8] text-white' : 'bg-[#e5b84b] text-[#071110]'}`}>{label} · {image.name}</span>{onDelete && <button type="button" aria-label={`Delete source image ${image.name}`} onClick={onDelete} className="absolute right-2 top-2 rounded-md border border-[#e06a5f]/60 bg-[#071110]/85 p-2 text-[#f28b80] transition hover:bg-[#e06a5f]/20"><Trash2 size={15} /></button>}</div>
+  return <div className="relative min-h-0 overflow-hidden rounded-lg border border-white/10 bg-[#091513]"><img src={image.url} alt={`${image.name} ${label.toLowerCase()}`} onError={onMissing} className="size-full object-contain" /><span className={`absolute left-2 right-12 top-2 truncate rounded px-2 py-1 font-mono text-[9px] tracking-[0.12em] ${tone === 'blue' ? 'bg-[#3d71e8] text-white' : 'bg-[#e5b84b] text-[#071110]'}`}>{label} · {image.name}</span>{onDelete && <button type="button" aria-label={`Delete image ${image.name}`} onClick={onDelete} className="absolute right-2 top-2 rounded-md border border-[#e06a5f]/60 bg-[#071110]/85 p-2 text-[#f28b80] transition hover:bg-[#e06a5f]/20"><Trash2 size={15} /></button>}</div>
 }
 
 function EmptyState({ title, detail }: { title: string; detail: string }) {
