@@ -45,6 +45,11 @@
 }
 
 :root {
+  --workspace-base: #081321;
+  --workspace-surface: #1b3049;
+  --workspace-accent: #6da8fa;
+  --workspace-accent-light: #c3deff;
+  --workspace-foreground: #eef5ff;
   color-scheme: light;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
@@ -152,6 +157,18 @@
   }
 }
 
+.workspace-backdrop {
+  background: linear-gradient(135deg, var(--workspace-base), var(--workspace-surface) 55%, var(--workspace-base));
+}
+
+.workspace-glass {
+  border: 1px solid color-mix(in srgb, var(--workspace-accent-light) 25%, transparent);
+  background: color-mix(in srgb, var(--workspace-surface) 64%, transparent);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 25%), inset 0 1px 0 color-mix(in srgb, var(--workspace-foreground) 16%, transparent);
+  backdrop-filter: blur(24px) saturate(135%);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -160,7 +177,7 @@
     @apply bg-background text-foreground;
   }
   :where(button, a, input, textarea, select, [tabindex]):focus-visible {
-    outline: 2px solid #f1ce68;
+    outline: 2px solid var(--workspace-accent-light);
     outline-offset: 2px;
   }
 }

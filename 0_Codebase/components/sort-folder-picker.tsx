@@ -58,11 +58,11 @@ export function SortFolderPicker({ open, sourceFolderName, destinationFolderName
     aria-labelledby="sort-folder-title"
     onCancel={(event) => { event.preventDefault(); onClose() }}
     onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
-    className={`${open ? 'flex' : 'hidden'} m-auto max-h-[calc(100dvh-2rem)] w-[min(calc(100vw-2rem),38rem)] flex-col overflow-hidden rounded-xl border border-[#e5b84b]/25 bg-[#0d1b19] p-0 text-[#f7f4e9] shadow-2xl backdrop:bg-black/75 backdrop:backdrop-blur-sm`}
+    className={`${open ? 'flex' : 'hidden'} m-auto max-h-[calc(100dvh-2rem)] w-[min(calc(100vw-2rem),38rem)] flex-col overflow-hidden rounded-xl workspace-glass p-0 text-[var(--workspace-foreground)] backdrop:bg-black/50 backdrop:backdrop-blur-sm`}
   >
     <div className="flex items-start justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-6">
       <div className="flex items-start gap-3">
-        <div className="rounded-lg border border-[#e5b84b]/20 bg-[#e5b84b]/10 p-2 text-[#e5b84b]"><FolderOpen size={18} aria-hidden="true" /></div>
+        <div className="rounded-lg border border-[var(--workspace-accent)]/20 bg-[var(--workspace-accent)]/10 p-2 text-[var(--workspace-accent)]"><FolderOpen size={18} aria-hidden="true" /></div>
         <div>
           <h2 id="sort-folder-title" className="text-base font-semibold">Choose a folder to sort</h2>
           <p className="mt-1 max-w-lg text-xs leading-5 text-white/50">Browse either image root. Images in the selected folder and its nested folders will appear in Sort.</p>
@@ -73,18 +73,18 @@ export function SortFolderPicker({ open, sourceFolderName, destinationFolderName
 
     <div className="flex min-h-0 flex-1 flex-col p-4 sm:p-5">
       <div className="mb-3 grid shrink-0 grid-cols-2 gap-2" role="group" aria-label="Image folder root">
-        <button type="button" aria-pressed={activeScope === 'sandbox'} onClick={() => changeScope('sandbox')} className={`rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition ${activeScope === 'sandbox' ? 'border-[#e5b84b]/45 bg-[#e5b84b]/10 text-[#f1ce68]' : 'border-white/10 text-white/55 hover:bg-white/5 hover:text-white'}`}>{sourceFolderName}</button>
-        <button type="button" aria-pressed={activeScope === 'destination'} onClick={() => changeScope('destination')} className={`rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition ${activeScope === 'destination' ? 'border-[#e5b84b]/45 bg-[#e5b84b]/10 text-[#f1ce68]' : 'border-white/10 text-white/55 hover:bg-white/5 hover:text-white'}`}>{destinationFolderName}</button>
+        <button type="button" aria-pressed={activeScope === 'sandbox'} onClick={() => changeScope('sandbox')} className={`rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition ${activeScope === 'sandbox' ? 'border-[var(--workspace-accent)]/45 bg-[var(--workspace-accent)]/10 text-[var(--workspace-accent-light)]' : 'border-white/10 text-white/55 hover:bg-white/5 hover:text-white'}`}>{sourceFolderName}</button>
+        <button type="button" aria-pressed={activeScope === 'destination'} onClick={() => changeScope('destination')} className={`rounded-md border px-3 py-2.5 text-left text-xs font-semibold transition ${activeScope === 'destination' ? 'border-[var(--workspace-accent)]/45 bg-[var(--workspace-accent)]/10 text-[var(--workspace-accent-light)]' : 'border-white/10 text-white/55 hover:bg-white/5 hover:text-white'}`}>{destinationFolderName}</button>
       </div>
 
-      <label className="mb-2 flex shrink-0 items-center gap-2 rounded-md border border-white/10 bg-[#071110] px-2.5 py-2 text-white/45 focus-within:border-[#e5b84b]/60">
+      <label className="mb-2 flex shrink-0 items-center gap-2 rounded-md border border-white/10 bg-[var(--workspace-base)] px-2.5 py-2 text-white/45 focus-within:border-[var(--workspace-accent)]/60">
         <Search size={14} aria-hidden="true" />
         <span className="sr-only">Search folders</span>
         <input autoFocus={open} type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search folders…" className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/35" />
       </label>
 
-      <div className="min-h-40 flex-1 overflow-y-auto rounded-md border border-white/10 bg-[#071110] p-1.5">
-        <button type="button" onClick={() => setSelectedFolder('.')} aria-pressed={selectedFolder === '.'} className={`mb-1 flex w-full items-center rounded px-2.5 py-2 text-left text-xs font-semibold transition ${selectedFolder === '.' ? 'bg-[#e5b84b]/15 text-[#f1ce68] ring-1 ring-[#e5b84b]/50' : 'text-white/65 hover:bg-white/5 hover:text-white'}`}>
+      <div className="min-h-40 flex-1 overflow-y-auto rounded-md border border-white/10 bg-[var(--workspace-base)] p-1.5">
+        <button type="button" onClick={() => setSelectedFolder('.')} aria-pressed={selectedFolder === '.'} className={`mb-1 flex w-full items-center rounded px-2.5 py-2 text-left text-xs font-semibold transition ${selectedFolder === '.' ? 'bg-[var(--workspace-accent)]/15 text-[var(--workspace-accent-light)] ring-1 ring-[var(--workspace-accent)]/50' : 'text-white/65 hover:bg-white/5 hover:text-white'}`}>
           {rootName}<span className="ml-2 text-[10px] font-normal text-white/40">root</span>
         </button>
         {filtered.nodes.length ? <FolderTree nodes={filtered.nodes} depth={0} expanded={new Set([...expandedFolders, ...filtered.expandedPaths])} setExpanded={setExpandedFolders} folder={selectedFolder} setFolder={setSelectedFolder} /> : <p className="px-3 py-2 text-xs text-white/45">{search ? 'No folders match that search.' : 'No subfolders found. The root folder is selected above.'}</p>}
@@ -94,7 +94,7 @@ export function SortFolderPicker({ open, sourceFolderName, destinationFolderName
         <p className="min-w-0 truncate text-xs text-white/45">Selected: {selectedFolder === '.' ? rootName : `${rootName}/${selectedFolder}`}</p>
         <div className="flex shrink-0 items-center justify-end gap-2">
           <button type="button" onClick={onClose} className="rounded-md border border-white/10 px-3.5 py-2.5 text-xs font-medium text-white/65 transition hover:bg-white/5">Cancel</button>
-          <button type="button" onClick={() => onConfirm(activeScope, selectedFolder)} className="rounded-md bg-[#e5b84b] px-4 py-2.5 text-xs font-semibold text-[#071110] transition hover:bg-[#f1ce68]">Use this folder</button>
+          <button type="button" onClick={() => onConfirm(activeScope, selectedFolder)} className="rounded-md bg-[var(--workspace-accent)] px-4 py-2.5 text-xs font-semibold text-[var(--workspace-base)] transition hover:bg-[var(--workspace-accent-light)]">Use this folder</button>
         </div>
       </div>
     </div>
