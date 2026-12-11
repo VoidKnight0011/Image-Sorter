@@ -12,7 +12,7 @@ type SortScope = 'sandbox' | 'destination'
 type LocalImage = { id: string; name: string; scope: ImageScope; url: string; size: number; modifiedAt: string; historyKey: string }
 type DuplicatePair = { current: LocalImage; match: LocalImage; distance: number }
 type IndexStatus = { status: 'scanning' | 'paused' | 'stopped' | 'ready' | 'error'; processed: number; total: number; failed: number; percent: number; scopeCounts: { sandbox: number; staged: number; destination: number }; indexedFolder?: string; indexedScope?: 'source' | 'destination'; pauseRequested?: boolean; stopRequested?: boolean; finalizing?: boolean; renamed?: number; error?: string }
-type ImageData = { ready: boolean; error?: string; sortImages: LocalImage[]; counts: { sandbox: number; destination: number }; folders: string[]; sourceFolders: string[]; destinationFolders: string[]; historyKeys: string[]; unreadableImages: { path: string; scope: ImageScope; id: string; name: string }[]; duplicatePairs: DuplicatePair[]; index: IndexStatus; sourceFolder?: string; destinationFolder?: string }
+type ImageData = { ready: boolean; error?: string; sortImages: LocalImage[]; counts: { sandbox: number; destination: number }; folders: string[]; sourceFolders: string[]; destinationFolders: string[]; folderModifiedAt: Record<string, number>; historyKeys: string[]; unreadableImages: { path: string; scope: ImageScope; id: string; name: string }[]; duplicatePairs: DuplicatePair[]; index: IndexStatus; sourceFolder?: string; destinationFolder?: string }
 
 const fetcher = async (url: string): Promise<ImageData> => {
   const response = await fetch(url, { cache: 'no-store' })
@@ -269,6 +269,7 @@ export default function Page() {
               key={`${sortLocation.scope}:${sortLocation.folder}`}
               images={currentSortImages}
               folders={data?.folders ?? []}
+              folderModifiedAt={data?.folderModifiedAt ?? {}}
               sourceCount={currentSortImages.length}
               sourceLocationName={sortLocationName}
               destinationFolderName={destinationFolderName}

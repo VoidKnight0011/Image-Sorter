@@ -2,6 +2,7 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { nextDestinationNumber } from './sort-utils'
 import {
   findNextIndexedDuplicate,
   hasCompletedSourceIndexScan,
@@ -399,10 +400,22 @@ export async function getFolderOverview() {
   const sourceFolders = sourceFolderPaths
     .map((fullPath) => path.relative(sourceRoot, fullPath).split(path.sep).join('/'))
     .sort((a, b) => a.localeCompare(b))
-  const destinationFolders = destinationFolderPaths
-    .map((fullPath) => path.relative(destinationRoot, fullPath).split(path.sep).join('/'))
-    .sort((a, b) => a.localeCompare(b))
-  return { counts, sourceFolders, destinationFolders, folders: destinationFolders }
+  const destinationFolderEntries: { path: string; modifiedAt: number }[] = []
+  for (let start = 0; start < destinationFolderPaths.length; start += 64) {
+    const entries = await Promise.all(destinationFolderPaths.slice(start, start + 64).map(async (fullPath) => {
+      try {
+        const info = await fs.stat(fullPath)
+        return { path: path.relative(destinationRoot, fullPath).split(path.sep).join('/'), modifiedAt: info.mtimeMs }
+      } catch (error) {
+        if (isMissingPath(error)) return undefined
+        throw error
+      }
+    }))
+    destinationFolderEntries.push(...entries.filter((entry): entry is { path: string; modifiedAt: number } => Boolean(entry)))
+  }
+  const destinationFolders = destinationFolderEntries.map((entry) => entry.path).sort((a, b) => a.localeCompare(b))
+  const folderModifiedAt = Object.fromEntries(destinationFolderEntries.map((entry) => [entry.path, entry.modifiedAt]))
+  return { counts, sourceFolders, destinationFolders, folders: destinationFolders, folderModifiedAt }
 }
 
 export async function ensureFolderWithin(scope: ImageScope, relativeFolder: string) {
@@ -447,10 +460,8 @@ export async function moveImages(scope: ImageScope, ids: string[], targetScope: 
   let targets: { source: string; destination: string; targetId: string }[]
   if (targetScope === 'destination') {
     const folderName = path.basename(directory)
-    const escapedFolderName = folderName.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&')
-    const numberedName = new RegExp(`^${escapedFolderName}_(\\d+)(?:\\.[^.]+)?$`, 'i')
     const existingNames = await fs.readdir(directory)
-    let nextNumber = existingNames.reduce((highest, name) => Math.max(highest, Number(numberedName.exec(name)?.[1] || 0)), 0) + 1
+    let nextNumber = nextDestinationNumber(folderName, existingNames)
     targets = sources.map((source) => {
       const filename = `${folderName}_${nextNumber++}${path.extname(source.path)}`
       const destination = path.join(directory, filename)

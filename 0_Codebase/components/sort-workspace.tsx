@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { ChevronDown, ExternalLink, FolderOpen, FolderPlus, Search, Trash2, X } from 'lucide-react'
+import { matchingDestinationFolders } from '@/lib/sort-utils'
 
 type SortImage = { id: string; name: string; scope: 'sandbox' | 'destination'; url: string; size: number; modifiedAt: string; historyKey: string }
 export type FolderNode = { name: string; path: string; children: FolderNode[] }
@@ -11,6 +12,7 @@ const VISIBLE_IMAGE_LIMIT = 15
 type SortWorkspaceProps = {
   images: SortImage[]
   folders: string[]
+  folderModifiedAt: Record<string, number>
   sourceCount: number
   sourceLocationName: string
   destinationFolderName: string
@@ -64,24 +66,7 @@ export function makeFolderTree(paths: string[]): FolderNode[] {
   return roots
 }
 
-function findFirstFolderMatch(nodes: FolderNode[], query: string): string | undefined {
-  const normalized = query.trim().toLocaleLowerCase()
-  if (!normalized) return undefined
-
-  function visit(items: FolderNode[]): string | undefined {
-    for (const node of items) {
-      if (node.name.toLocaleLowerCase().includes(normalized) || node.path.toLocaleLowerCase().includes(normalized)) return node.path
-      const childMatch = visit(node.children)
-      if (childMatch) return childMatch
-    }
-
-    return undefined
-  }
-
-  return visit(nodes)
-}
-
-export function SortWorkspace({ images, folders, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onToggleVisibleImages, onImageMissing, onDeleteImage, onDeleteSelected, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
+export function SortWorkspace({ images, folders, folderModifiedAt, sourceCount, sourceLocationName, destinationFolderName, onChooseSourceFolder, moveDisabled, folder, setFolder, selectedImages, busy, onToggleImage, onToggleVisibleImages, onImageMissing, onDeleteImage, onDeleteSelected, onCreateFolder, onDeleteFolder, onMove }: SortWorkspaceProps) {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [folderName, setFolderName] = useState('')
@@ -93,8 +78,8 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
   const visibleImages = images.slice(0, VISIBLE_IMAGE_LIMIT)
   const allVisibleSelected = visibleImages.length > 0 && visibleImages.every((image) => selectedImages.has(image.id))
   const tree = useMemo(() => makeFolderTree(folders), [folders])
-  const folderFilter = useMemo(() => filterFolderTree(tree, folderSearch), [tree, folderSearch])
-  const firstFolderMatch = useMemo(() => findFirstFolderMatch(tree, folderSearch), [tree, folderSearch])
+  const searchResults = useMemo(() => matchingDestinationFolders(folders, folderModifiedAt, folderSearch), [folders, folderModifiedAt, folderSearch])
+  const firstFolderMatch = searchResults[0]
 
   function focusFolderOption(path: string) {
     window.requestAnimationFrame(() => {
@@ -110,7 +95,7 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
 
   function updateFolderSearch(query: string) {
     setFolderSearch(query)
-    if (query.trim()) setFolder(findFirstFolderMatch(tree, query) ?? '')
+    if (query.trim()) setFolder(matchingDestinationFolders(folders, folderModifiedAt, query)[0] ?? '')
   }
 
   function handleFolderSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -168,7 +153,7 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
     <section aria-label="Destination folders" className="flex min-h-0 flex-col border-t border-[var(--workspace-accent)]/15 pt-2 lg:border-t-0 lg:border-l lg:pl-2 lg:pt-0">
       <div className="mb-2 flex shrink-0 items-center justify-between gap-3 px-1">
         <p className="text-sm font-medium">Move to:</p>
-        <span className="truncate text-right text-sm font-semibold text-[var(--workspace-accent)]">{folder || destinationFolderName}</span>
+        <span title={folder || destinationFolderName} className="truncate text-right text-sm font-semibold text-[var(--workspace-accent)]">{folder ? folder.split('/').pop() : destinationFolderName}</span>
       </div>
       <p className="mb-2 shrink-0 px-1 text-[10px] text-white/40">Moved files are named {folder ? folder.split('/').pop() : destinationFolderName}_N with the original extension.</p>
       <label className="mb-2 flex shrink-0 items-center gap-2 rounded-md border border-white/10 bg-[var(--workspace-base)]/60 px-2.5 py-2 text-white/45 focus-within:border-[var(--workspace-accent)]/60">
@@ -176,11 +161,11 @@ export function SortWorkspace({ images, folders, sourceCount, sourceLocationName
         <span className="sr-only">Search destination folders</span>
         <input ref={folderSearchRef} type="search" value={folderSearch} onChange={(event) => updateFolderSearch(event.target.value)} onKeyDown={handleFolderSearchKeyDown} aria-describedby="folder-search-hint" placeholder="Search folders…" className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/35" />
       </label>
-      <p id="folder-search-hint" className="sr-only">The first matching folder is selected as you type. Press Enter to focus it, then activate it to focus the Move selected button.</p>
+      <p id="folder-search-hint" className="sr-only">Matching paths are ordered by folder modification time, newest first. The first matching folder is selected as you type. Press Enter to focus it, then activate it to focus the Move selected button.</p>
       <p className="sr-only" aria-live="polite">{folderSearch.trim() ? firstFolderMatch ? `First matching folder selected: ${firstFolderMatch}.` : 'No matching folders; the root folder is selected.' : ''}</p>
       <div ref={folderListRef} className="min-h-0 flex-1 overflow-y-auto rounded-md border border-white/10 bg-[var(--workspace-base)]/60 p-1.5">
         <button type="button" data-sort-folder-option data-folder-path="" onClick={() => { setFolder(''); focusMoveButton() }} aria-pressed={!folder} className={`mb-1 flex w-full items-center rounded px-2.5 py-2 text-left text-xs font-semibold transition focus:outline focus:outline-2 focus:outline-offset-1 focus:outline-white ${!folder ? 'bg-[var(--workspace-accent)]/15 text-[var(--workspace-accent-light)] ring-1 ring-[var(--workspace-accent)]/50' : 'text-white/65 hover:bg-white/5 hover:text-white'}`}>{destinationFolderName} <span className="ml-2 text-[10px] font-normal text-white/40">root</span></button>
-        {folderFilter.nodes.length ? <FolderTree nodes={folderFilter.nodes} depth={0} expanded={new Set([...expandedFolders, ...folderFilter.expandedPaths])} setExpanded={setExpandedFolders} folder={folder} setFolder={setFolder} onFolderSelected={focusMoveButton} /> : <p className="px-3 py-2 text-xs text-white/45">{folderSearch ? 'No folders match that search.' : 'No subfolders yet. The root folder is selected above.'}</p>}
+        {folderSearch.trim() ? searchResults.length ? <div className="flex flex-col gap-1">{searchResults.map((path) => <button key={path} type="button" data-sort-folder-option data-folder-path={path} onClick={() => { setFolder(path); focusMoveButton() }} aria-pressed={folder === path} aria-label={path} title={path} className={`w-full rounded px-2.5 py-2 text-left text-xs transition focus:outline focus:outline-2 focus:outline-offset-1 focus:outline-white ${folder === path ? 'bg-[var(--workspace-accent)]/15 text-[var(--workspace-accent-light)] ring-1 ring-[var(--workspace-accent)]/50' : 'text-white/65 hover:bg-white/5 hover:text-white'}`}><span className="block break-all">{path.split('/').pop()}</span></button>)}</div> : <p className="px-3 py-2 text-xs text-white/45">No folders match that search.</p> : tree.length ? <FolderTree nodes={tree} depth={0} expanded={expandedFolders} setExpanded={setExpandedFolders} folder={folder} setFolder={setFolder} onFolderSelected={focusMoveButton} /> : <p className="px-3 py-2 text-xs text-white/45">No subfolders yet. The root folder is selected above.</p>}
       </div>
       {creatingFolder ? <form className="mt-2 flex shrink-0 gap-2" onSubmit={(event) => void createFolder(event)}>
         <input autoFocus aria-label="New folder name" value={folderName} onChange={(event) => setFolderName(event.target.value)} className="min-w-0 flex-1 rounded-md border border-white/15 bg-[var(--workspace-base)]/60 px-3 py-2 text-xs text-white outline-none focus:border-[var(--workspace-accent)]" placeholder="Folder name" />

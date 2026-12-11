@@ -42,6 +42,7 @@ export async function GET(request: Request) {
       folders,
       sourceFolders: folderOverview.sourceFolders,
       destinationFolders: folderOverview.destinationFolders,
+      folderModifiedAt: folderOverview.folderModifiedAt,
       historyKeys,
       unreadableImages: index.indexedScope === 'destination' && index.indexedFolder ? listFailedIndexedImages(['destination'], index.indexedFolder) : [],
       duplicatePairs: duplicatePair ? [duplicatePair] : [],
