@@ -3,7 +3,8 @@ export function matchingDestinationFolders(folders: string[], modifiedAt: Record
   if (!terms.length) return []
   return folders.filter((folder) => {
     const normalizedFolder = folder.toLocaleLowerCase()
-    return terms.some((term) => normalizedFolder.includes(term))
+    const name = normalizedFolder.split('/').pop() ?? ''
+    return terms.every((term) => normalizedFolder.includes(term)) && terms.some((term) => name.includes(term))
   })
     .sort((a, b) => (modifiedAt[b] ?? 0) - (modifiedAt[a] ?? 0) || a.localeCompare(b))
 }
